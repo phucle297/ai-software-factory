@@ -12,7 +12,7 @@ from .process import LaunchError, run as execute
 from .security import has_secrets, is_manifest, printable, redact, tail
 
 SETUP_TIMEOUT = 3600
-SCRATCH = ("final",)  # Run ids contain no dot, so the suffix cannot name another run.
+SCRATCH = ("final", "check")  # Run ids contain no dot, so the suffix cannot name another run.
 PATCH_SCAN = 32 << 20
 _CONFIG = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "core.sparseCheckout=false",
            "core.safecrlf=false", "core.trustctime=true", "core.untrackedCache=false",
@@ -216,6 +216,9 @@ class Workspace:
 
     def _tree(self, commit):
         return self.source.text("rev-parse", commit + "^{tree}")
+
+    def base_tree(self):
+        return self._tree(self.info["base"])
 
     def _nested(self):
         return [p for p in self.git.names("ls-files", "-z", *UNTRACKED)

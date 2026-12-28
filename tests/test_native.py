@@ -38,7 +38,7 @@ EDIT = "pathlib.Path('app.py').write_text('value = 2\\n')\n"
 CHECK = "print('need two');assert open('app.py').read() == 'value = 2\\n'"
 
 
-class NativeTests(GitProject):
+class NativeProject(GitProject):
     kind, reply = "claude", CLAUDE
 
     def setUp(self):
@@ -71,6 +71,8 @@ class NativeTests(GitProject):
     def calls(self):
         return [json.loads(line) for line in (self.bin / "calls.jsonl").read_text().splitlines()]
 
+
+class NativeTests(NativeProject):
     def test_edits_worktree_with_safe_flags_and_minimal_environment(self):
         self.script(EDIT)
         blocked = self.cli("--plan", self.plan(self.task), code=2)

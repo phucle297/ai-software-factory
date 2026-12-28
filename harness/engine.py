@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
+from functools import partial
 import hashlib
 import json
 from math import isfinite
@@ -50,6 +51,7 @@ class Engine:
         self.context, self.memory, self.artifacts = context, memory, artifacts
         self.tools, self.verifier, self.system = tools, verifier, system
         self.scheduler, self.workers, self.backoff = scheduler, workers, backoff
+        self.trial = None  # Checkout for the checks of native agents, kept for the rest of this process.
         self.workspace = workspace  # Set for git projects. None keeps in-place execution.
 
     def _spec(self, task):
@@ -397,11 +399,48 @@ class Engine:
         self.store.save(self.state)
         return runtime, request
 
-    def _invoke(self, runtime, request, timeout):
+    def _granted(self, task):
+        role = self.roles[self.life.owner(task)["role"]]
+        return set(role["tools"]) & set(task["tools"] or role["tools"])
+
+    def _checks(self, task, runtime):
+        """Offer a native agent the gates of its own task, if the role and the task allow check."""
+        if not getattr(runtime, "native", False) or "check" not in self._granted(task):
+            return {}
+        return {"gates": [gate["name"] for gate in task["gates"]], "check": partial(self._try_gate, deepcopy(task))}
+
+    def _try_gate(self, task, name, cancel):
+        """Run a gate on a copy of the agent's current files. Called while the agent is still working.
+
+        The worktree is only read here. Restoring it could discard edits made during the gate."""
+        tree = self.workspace.checkpoint()
+        if self.trial is None:
+            scratch = self.workspace.scratch("check")
+            try:
+                scratch.open(self.workspace.base_tree(), cancel)
+            except BaseException:
+                scratch.discard()
+                raise
+            self.trial = scratch
+        self.trial.restore(tree)
+        result = self.verifier.at(self.trial.root, self.trial.git).check(task, name, cancel=cancel)
+        self.store.event("native_check", task_id=task["id"], gate=name, status=result["status"])
+        return result
+
+    @contextmanager
+    def _trials(self):
+        try:
+            yield
+        finally:
+            if self.trial:
+                self.trial.discard()
+                self.trial = None
+
+    def _invoke(self, runtime, request, timeout, checks):
         def emit(chunk):
             self.store.event("stream", task_id=request["task_id"], agent_id=request["agent_id"],
                              size=len(json.dumps(chunk)))
-        return runtime.invoke(deepcopy(request), timeout=timeout, emit=emit, cancel=self.cancel)
+        return runtime.invoke(deepcopy(request), timeout=timeout, emit=emit, cancel=self.cancel, **checks)
 
     def _usage(self, task, request, response):
         usage = self.router.usage(request["model"], response.get("usage", {}),
@@ -461,10 +500,8 @@ class Engine:
         except ValueError as exc:
             problem = str(exc)
         else:
-            role = self.roles[self.life.owner(task)["role"]]
-            tools = set(role["tools"]) & set(task["tools"] or role["tools"])
             denied = [path for path in changed if not self._allows(task, path)]
-            if changed and not tools & {"write", "edit"}:
+            if changed and not self._granted(task) & {"write", "edit"}:
                 problem = "files from a read-only task: " + summarize(changed)
             elif denied:
                 problem = "files outside the task scope or in protected paths: " + summarize(denied)
@@ -587,7 +624,8 @@ class Engine:
             if invocation:
                 prepared.append((task, *invocation))
         self.store.event("batch", tasks=[task["id"] for task, _, _ in prepared], **wave)
-        pending = [(task, request, pool.submit(self._invoke, runtime, request, task["timeout"]))
+        pending = [(task, request, pool.submit(self._invoke, runtime, request, task["timeout"],
+                                              self._checks(task, runtime)))
                    for task, runtime, request in prepared]
         for task, request, future in pending:
             self._receive(task, request, future)
@@ -725,7 +763,7 @@ class Engine:
             state["blocked"] = problem
             return self._finish("BLOCKED")
         self._refresh()
-        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+        with self._trials(), ThreadPoolExecutor(max_workers=self.workers) as pool:
             while not self.cancel.is_set():
                 tasks = list(self.tasks.values())
                 if all(t["status"] == "SUCCEEDED" for t in tasks):
