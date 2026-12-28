@@ -137,7 +137,7 @@ class WorkspaceTests(GitProject):
             self.assertFalse((self.home / "runs").exists())
         path.write_text(json.dumps(dict(config, gate_prefix=[str(wrapper), "isolated"])))
         self.cli("--plan", plan, code=2)
-        self.assertEqual(log.read_text().splitlines(), [f"isolated|{self.tree()}"] * 2)
+        self.assertEqual(log.read_text().splitlines(), [f"isolated|{self.tree()}"] * 3)  # Preflight, check, verification.
 
     def test_final_approval_warns_about_possible_credentials(self):
         blocked = self.cli("--plan", self.plan(self.task, replies={"work": [[fix()]]}), code=2)
@@ -234,7 +234,9 @@ class WorkspaceTests(GitProject):
 
     def test_hard_stop_keeps_the_worktree_and_checkout_consistent(self):
         marker = self.base / "marker"
-        slow = f"import pathlib,time; pathlib.Path({str(marker)!r}).touch(); time.sleep(1); import app; assert app.value == 2"
+        # The marker needs the edit, so the stop hits the verification and not the preflight.
+        slow = (f"import pathlib,time,app; assert app.value == 2; pathlib.Path({str(marker)!r}).touch(); "
+                "time.sleep(1)")
         plan = self.plan(self.make("work", slow), replies={"work": [[fix()], []]})
         with subprocess.Popen([ENTRY, "--plan", plan], cwd=self.project, env=self.env,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:

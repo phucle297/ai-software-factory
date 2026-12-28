@@ -1,5 +1,6 @@
 """Single-writer coordinator. Worker threads receive independent JSON snapshots."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 import hashlib
 import json
@@ -178,21 +179,49 @@ class Engine:
                 return role
         raise ValueError("no matching role and tool permissions")
 
+    @contextmanager
+    def _undo(self):
+        """Gates run project code that can write anywhere. Put the worktree back afterwards."""
+        info = self.workspace.info
+        info["restore"] = before = self.workspace.checkpoint()
+        self.store.save(self.state)  # A resume undoes the changes if this process stops in between.
+        try:
+            yield
+        finally:
+            self.workspace.restore(before)
+            info["restore"] = None
+
+    def _undo_interrupted(self):
+        info = self.workspace.info if self.workspace else {}
+        if info.get("restore"):
+            discarded = self.workspace.restore(info["restore"])
+            info["restore"] = None
+            self.store.event("restored", reason="A gate was interrupted", discarded=discarded)
+
+    def _preflight(self):
+        """Find commands that cannot run before a model is paid to satisfy them."""
+        if not self.workspace or self.workspace.info["preflight_done"]:
+            return None
+        with self._undo():
+            problem = self.verifier.preflight(deepcopy(list(self.tasks.values())), cancel=self.cancel)
+        self.store.event("preflight", problem=problem)
+        if not problem and not self.cancel.is_set():
+            self.workspace.info["preflight_done"] = True
+        return problem
+
     def _tool(self, task, call, approved=False):
         role = self._role(task)
         task.update(status="RUNNING", operation=deepcopy(call))
         self.store.save(self.state)  # Consume an approval before the broker can act.
         try:
-            before = self.workspace.checkpoint() if self.workspace and call["name"] == "check" else None
-            try:
-                result = self.tools.execute(deepcopy(task), deepcopy(role), deepcopy(call), approved=approved)
-            except ToolError as exc:
-                if approved:
-                    raise
-                result = {"error": str(exc)}  # Bounded by max_steps.
-            finally:
-                if before:
-                    self.workspace.restore(before)  # Gates run project code that can write anywhere.
+            with self._undo() if self.workspace and call["name"] == "check" else nullcontext():
+                try:
+                    result = self.tools.execute(deepcopy(task), deepcopy(role), deepcopy(call),
+                                                approved=approved)
+                except ToolError as exc:
+                    if approved:
+                        raise
+                    result = {"error": str(exc)}  # Bounded by max_steps.
         except ApprovalRequired as exc:
             task.pop("operation")
             if approved:
@@ -634,6 +663,7 @@ class Engine:
         if state["status"] in ("SUCCEEDED", "FAILED"):
             return state
         self.store.event("run", run_id=state["id"], project=state["project"], status="RUNNING")
+        self._undo_interrupted()
         self._recover()
         if self.cancel.is_set():
             return self._finish("CANCELLED")
@@ -641,6 +671,10 @@ class Engine:
         state["status"] = "RUNNING"
         state.pop("blocked", None)
         self.store.save(state)
+        problem = self._preflight()
+        if problem:
+            state["blocked"] = problem
+            return self._finish("BLOCKED")
         self._refresh()
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
             while not self.cancel.is_set():

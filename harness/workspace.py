@@ -8,7 +8,7 @@ import stat
 import subprocess
 import tempfile
 
-from .process import run as execute
+from .process import LaunchError, run as execute
 from .security import has_secrets, is_manifest, printable, redact, tail
 
 SETUP_TIMEOUT = 3600
@@ -83,11 +83,13 @@ def base_commit(project):
 
 def plan_worktree(home, run_id, base):
     return {"path": str(home / "worktrees" / run_id), "branch": f"aisf/{run_id}", "base": base,
-            "gitdir": None, "tree": None, "ready": False, "setup_done": False}
+            "gitdir": None, "tree": None, "restore": None, "ready": False, "setup_done": False,
+            "preflight_done": False}
 
 
 class Workspace:
-    def __init__(self, state, folder):
+    def __init__(self, state, folder, env=None):
+        self.env = dict(env or {})  # For setup commands.
         self.state, self.folder, self.info = state, folder, state["worktree"]
         self.root = Path(self.info["path"])
         self.ref = "refs/heads/" + self.info["branch"]
@@ -176,8 +178,11 @@ class Workspace:
                 def consume(key, data):
                     output[key] = (output[key] + data)[-65536:]
 
-                code = execute(argv, cwd=self.root, timeout=SETUP_TIMEOUT, cancel=cancel,
-                               consume=consume, limit=64 << 20)
+                try:
+                    code = execute(argv, cwd=self.root, timeout=SETUP_TIMEOUT, cancel=cancel,
+                                   consume=consume, limit=64 << 20, env=self.env)
+                except LaunchError as error:
+                    raise ValueError(f"setup {argv[0]}: {error}. Check gate_env in harness.json") from None
                 if code:
                     detail = redact((output["stdout"] + output["stderr"]).decode("utf-8", "replace"))
                     raise ValueError(f"setup command {argv[0]} exited with status {code}\n{tail(detail, 4096)}")

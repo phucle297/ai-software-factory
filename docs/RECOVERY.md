@@ -13,7 +13,7 @@ These are alternatives. Inspect the report first. A completed or exhausted run r
 
 ## What survives a stop
 
-* `state.json` uses schema 3. The coordinator writes a temporary file, flushes it, replaces the snapshot atomically and syncs its directory. This snapshot owns task identities, budgets, results, agent transitions, approvals and artifact envelopes. Preserve the complete run directory and its name. Runs from another schema version are rejected. Finish them with the version that created them or start a new run.
+* `state.json` uses schema 4. The coordinator writes a temporary file, flushes it, replaces the snapshot atomically and syncs its directory. This snapshot owns task identities, budgets, results, agent transitions, approvals and artifact envelopes. Preserve the complete run directory and its name. Runs from another schema version are rejected. Finish them with the version that created them or start a new run.
 * `events.jsonl` contains timestamped events including batches, invocations, usage, context pressure, transitions, retries, verification and approval decisions. Streaming events record sizes. A crash may leave events missing or ahead of the snapshot. The snapshot controls execution.
 * SQLite memory is separate. A stored hypothesis does not certify success. Project files, memory, events and the run snapshot are independent writes. Protect all of them as project data.
 
@@ -34,6 +34,7 @@ For a git project, the ledger also records the worktree path, its branch, the ba
 | Found on resume | Result |
 | --- | --- |
 | Worktree intact | Continue. Edits made while the run was stopped are kept, stale evidence is rechecked and the final diff includes them. |
+| A gate was interrupted | Restore the files recorded before it started. Edits made since then are undone, and their tree id is recorded as `discarded` in `events.jsonl`. |
 | Creation was interrupted | Remove the unused directory and create it again. |
 | Directory missing | Recreate it from the branch, restore the recorded edits and run `setup` again. |
 | Recorded edits already pruned from the repository | Refuse. Start a new run. |

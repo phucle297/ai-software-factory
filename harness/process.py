@@ -9,6 +9,10 @@ import tempfile
 import time
 
 
+class LaunchError(ValueError):
+    """The command never ran. Changing project files cannot fix that."""
+
+
 def command(argv):
     if (not isinstance(argv, list) or not argv or
             any(not isinstance(arg, str) or '\0' in arg for arg in argv) or
@@ -40,9 +44,13 @@ def run(argv, *, cwd, timeout, cancel, consume, payload=b"", limit=4 << 20, env=
             source.write(payload)
             source.seek(0)
             env = {"PATH": os.defpath, "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", **(env or {})}
-            with subprocess.Popen(command(argv), cwd=cwd, env=env, stdin=source,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                  start_new_session=True) as child:
+            try:
+                process = subprocess.Popen(command(argv), cwd=cwd, env=env, stdin=source,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           start_new_session=True)
+            except OSError as error:
+                raise LaunchError(f"command could not start: {error.strerror}") from None
+            with process as child:
                 try:
                     streams.register(child.stdout, selectors.EVENT_READ, "stdout")
                     streams.register(child.stderr, selectors.EVENT_READ, "stderr")

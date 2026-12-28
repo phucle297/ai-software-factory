@@ -9,7 +9,7 @@ import stat
 import time
 
 from .ports import ToolError
-from .process import command, duration, run
+from .process import LaunchError, command, duration, run
 from .security import is_protected, printable, redact, tail
 from .workspace import UNTRACKED, Git, summarize
 
@@ -174,10 +174,11 @@ def _changed(before, after):
 
 
 class Verifier:
-    def __init__(self, project: Path, *, required=None, git=None, prefix=()):
+    def __init__(self, project: Path, *, required=None, git=None, prefix=(), env=None):
         self.project = project.resolve(strict=True)
         self.git = git or (Git(self.project) if os.path.lexists(self.project / ".git") else None)
         self.prefix = command(list(prefix)) if prefix else []  # Trusted wrapper, such as a container.
+        self.env = dict(env or {})  # Added to the minimal default environment.
         self.required = ({"high": {"security", "review"}} if required is None else required)
 
     def current(self, evidence):
@@ -203,15 +204,39 @@ class Verifier:
             if timeout <= 0:
                 raise ValueError("verification batch timed out")
             check["exit_code"] = run(argv, cwd=self.project, timeout=timeout,
-                                     cancel=cancel, consume=lambda key, data: streams[key].update(data))
+                                     cancel=cancel, env=self.env,
+                                     consume=lambda key, data: streams[key].update(data))
         except ValueError as exc:
             check["reason"] = str(exc)
+            check["launch_failed"] = isinstance(exc, LaunchError)
         check["elapsed_ms"] = round((time.monotonic() - start) * 1000)
         check["status"] = "passed" if check["exit_code"] == 0 else "failed"
         for key, stream in streams.items():
             check[key + "_sha256"] = stream.digest.hexdigest()
             check[key + "_tail"] = stream.text()
+        if check["exit_code"] in (126, 127):  # What a shell or wrapper reports for an unusable command.
+            detail = tail(check["stderr_tail"].strip(), 300)
+            check.update(launch_failed=True, reason=f"exited with status {check['exit_code']}"
+                                                    + (f": {detail}" if detail else ""))
         return check
+
+    @staticmethod
+    def _unusable(check):
+        return (f"gate {check['name']}: {check['reason']}. This is a problem with the command, not with the "
+                "work. Fix the command, its file mode or gate_env in harness.json, then resume")
+
+    def preflight(self, tasks, *, cancel=None):
+        """Run each distinct command once. Return why one cannot run at all, or None. Results are ignored."""
+        seen = set()
+        for task in tasks:
+            for gate in [*_gates(task), *task.get("delegation_gates", [])]:
+                if tuple(gate["argv"]) in seen or cancel is not None and cancel.is_set():
+                    continue
+                seen.add(tuple(gate["argv"]))
+                check = self._execute(gate, duration(task.get("timeout", 600)), cancel)
+                if check.get("launch_failed"):
+                    return self._unusable(check)
+        return None
 
     def check(self, task, name, *, cancel=None):
         """Give a worker early feedback from one of its own gates. This is never evidence."""
@@ -247,6 +272,8 @@ class Verifier:
                 return dict(result, reason="cancelled")
             check = self._execute(gate, deadline - time.monotonic(), cancel)
             result["checks"].append(check)
+            if check.get("launch_failed"):
+                return dict(result, reason=self._unusable(check))
             if check["status"] == "passed":
                 passed.add(check["name"])
                 covered.update(check["covers"])
