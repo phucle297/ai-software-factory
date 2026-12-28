@@ -19,6 +19,8 @@ from harness.verification import Verifier
 
 
 REQUEST = {"task_id": "job", "agent_id": "instance", "attempt": 1, "model": {}, "context": {}}
+# Generic assignments count only when a quoted literal looks like a real secret.
+LITERAL = "password = 's3nt1nel" + "Zq9'"
 OK = {"status": "ok", "summary": "done", "output": {}}
 
 
@@ -63,7 +65,7 @@ class AdapterTests(unittest.TestCase):
                 invoke(worker(reply(dict(OK, summary="sentinel-value"))))
 
     def test_reject_embedded_secrets_before_sending_or_returning(self):
-        secret = 'password = "sentinel"'
+        secret = LITERAL
         with self.assertRaisesRegex(ValueError, "credential"):
             invoke(worker("raise SystemExit(1)"), request=dict(REQUEST, context={"body": secret}))
         with self.assertRaisesRegex(ValueError, "credential"):
@@ -189,7 +191,7 @@ class ToolTests(ProjectTest):
         self.assertEqual(read(offset=99999, limit=3), {"content": "é🌊a"})
         self.assertEqual(read(offset=100002), {"content": "bc"})
         self.assertEqual(read(offset=100004, limit=1), {"content": ""})
-        path.write_text("public text\npassword=sentinel")
+        path.write_text("public text\n" + LITERAL)
         with self.assertRaisesRegex(ValueError, "credential"):
             read(limit=6)
         path.write_text("x" * ((1 << 20) + 1))
@@ -208,7 +210,7 @@ class ToolTests(ProjectTest):
                 with self.subTest(path=path), self.assertRaises(ValueError):
                     self.call(path, content, approved=True)
         self.assertEqual(outside.read_text(), "safe")
-        for content in ("k" * ((1 << 20) + 1), "password=sentinel", "-----BEGIN PRIVATE KEY-----"):
+        for content in ("k" * ((1 << 20) + 1), LITERAL, "-----BEGIN PRIVATE KEY-----"):
             (self.src / "file").write_text(content)
             with self.assertRaises(ValueError):
                 self.call("src/file")

@@ -21,13 +21,59 @@ GREP_BYTES = 32 << 20
 GREP_SECONDS = 10
 RESULT_BYTES = 32 << 10
 _CREDENTIAL = re.compile(r"token|secret|password|passwd|api[_-]?key|private_key|credential", re.I)
-_SECRET = re.compile(
+_FORMAT = re.compile(
     r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|"
-    r"\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16})\b|"
-    r"\bBearer\s+[a-z0-9._~+/=-]{8,}|"
-    r"(?:api[_-]?key|token|secret|password|passwd|authorization)['\"]?\s*[:=]\s*['\"]?[^\s,'\";}\\]+",
+    r"\b(?:sk-[\w-]{16,}|[sr]k_live_\w{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{20,}|"
+    r"npm_[a-z0-9]{36}|xox[abeoprs]-[\w-]{10,}|AIza[\w-]{35}|A[KS]IA[A-Z0-9]{16})\b|"
+    r"\bBearer\s{1,9}(?:(?=[a-z._~+/=-]{0,99}\d)[a-z0-9._~+/=-]{8,}|[a-z0-9._~+/=-]{24,})|"
+    r"\bBasic\s{1,9}(?=[a-z+/]{0,99}[\d=])[a-z0-9+/]{8,}={0,2}",
     re.I,
 )
+# A credential name, an optional type annotation, an assignment and a quoted literal on one line.
+# Quotes may carry backslashes because source code is often inspected inside a JSON string.
+_ASSIGNED = re.compile(
+    r"(?:api[_-]?key|access[_-]?key|token|secret|password|passwd|authorization|private[_-]?key)"
+    r"(?:\\{0,8}[\"'`])?\]?[?!]?(?:\s{0,9}:\s{0,9}[a-z_][\w.\[\]|<>, ]{0,60}?)??"
+    r"\s{0,20}(?::=|=>|={1,3}|:)\s{0,20}[rbu]{0,2}(\\{0,8}[\"'`])(?P<value>(?:(?!\1)[^\n]){8,4096})\1",
+    re.I,
+)
+_INTERPOLATED = re.compile(r"\$\{|\{\{|\{[\w.]*\}|^\$\w+$|^<.*>$|^%")
+_PLACEHOLDER = re.compile(
+    r"example|placeholder|change|your|dummy|fake|sample|test(?:ing)?|todo|redacted|insert|replace|"
+    r"password|passwd|secret|token|api|key|foo|bar|baz|mock|none|null|x{3,}|\*{3,}|\.{3,}", re.I)
+_PARTS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def _wordlike(segment):
+    """True for an identifier segment such as accessToken, v2 or db01."""
+    parts = _PARTS.findall(segment)
+    words = [part for part in parts if part.isalpha()]
+    if any(len(word) > 22 for word in words):
+        return False
+    if len(words) == len(parts):
+        return len(segment) < 3 or all(len(word) > 2 for word in words)
+    return (parts[-1].isdigit() and len(parts[-1]) <= 4 and len(words) == len(parts) - 1
+            and (segment[0] in "vV" or all(len(word) > 2 for word in words)) or segment.isdigit())
+
+
+def _looks_secret(value):
+    """Judge a quoted literal. Prose, placeholders, references and identifiers are not secrets."""
+    if re.search(r"\s|^https?://", value) or _INTERPOLATED.search(value):
+        return False
+    segments = [s for s in re.split(r"[^A-Za-z0-9]+", _PLACEHOLDER.sub("", value)) if s]
+    text = "".join(segments)
+    if len(text) < 6 or len(set(text)) < 5:
+        return False
+    if len(segments) > 1 or text.isalpha():
+        return not all(map(_wordlike, segments))
+    return not text.isdigit() or len(text) >= 16
+
+
+def _secret_spans(text):
+    yield from (match.span() for match in _FORMAT.finditer(text))
+    yield from (match.span("value") for match in _ASSIGNED.finditer(text) if _looks_secret(match["value"]))
+
+
 _PRIVATE = re.compile(
     r"\.git|\.hg|\.svn|\.ssh|\.aws|\.gnupg|\.config|\.netrc|\.npmrc|\.pypirc|"
     r"\.env(?:\..*)?|id_(?:rsa|ed25519|ecdsa)|credentials(?:\..*)?|.*\.(?:pem|key|p12|pfx)",
@@ -43,9 +89,8 @@ _MANIFEST = re.compile(
 
 def check_secrets(value):
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, allow_nan=False)
-    # Match assignments embedded in JSON strings as well as top-level fields.
-    if (_SECRET.search(text.replace(r'\"', '"')) or any(
-            len(v) >= 8 and _CREDENTIAL.search(k) and v in text for k, v in os.environ.items())):
+    if any(True for _ in _secret_spans(text)) or any(
+            len(v) >= 8 and _CREDENTIAL.search(k) and v in text for k, v in os.environ.items()):
         raise ValueError("possible credential exposure")
 
 
@@ -70,7 +115,9 @@ def redact(text):
     for value in sorted((v for k, v in os.environ.items() if len(v) >= 8 and _CREDENTIAL.search(k)),
                         key=len, reverse=True):
         text = text.replace(value, _MASK)
-    text = _SECRET.sub(_MASK, text)
+    text = _FORMAT.sub(_MASK, text)
+    for start, end in reversed(list(_secret_spans(text))):
+        text = text[:start] + _MASK + text[end:]
     try:
         check_secrets(text)
         check_secrets([text])  # Its serialized form crosses the runtime boundary.

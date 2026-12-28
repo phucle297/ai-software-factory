@@ -267,7 +267,7 @@ print(json.dumps({{"status":"ok","summary":"Ready","output":{{}}}}))""")
         self.plan.write_text('{"goal": "one", "goal": "two", "tasks": []}')
         self.invoke("--plan", self.plan, code=1)
         self.invoke("--project", self.base, "--check", json.dumps(CHECK), self.goal, code=1)
-        self.invoke("authorization=not-real-sensitive-data", "--check", json.dumps(CHECK), code=1)
+        self.invoke("authorization='n0t-r3al" + "S3nsitive'", "--check", json.dumps(CHECK), code=1)
         self.assertFalse((self.home / "runs").exists())
 
     def test_answer_is_scoped_to_a_single_blocked_task(self):
