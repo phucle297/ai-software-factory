@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from harness.graph import new_state
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,3 +61,11 @@ class DistributionTests(unittest.TestCase):
             for name in ("README.md", "CONTRIBUTING.md"):
                 (project / name).write_text((ROOT / name).read_text())
             execute(graph)
+
+    def test_session_plan(self):
+        plan, = snippets("SESSION.md")
+        self.assertEqual(plan.keys(), {"goal", "setup", "tasks"})
+        state = new_state("run", str(ROOT), plan["goal"], plan["tasks"])
+        for task in state["tasks"].values():
+            covered = {criterion for gate in task["gates"] for criterion in gate["covers"]}
+            self.assertEqual(covered, set(task["acceptance"]))

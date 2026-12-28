@@ -104,6 +104,10 @@ Projects without git run in place and require approval for each overwrite.
 - Exit status 0 indicates completion or a successful report, 1 a failure, 2 a block or argument error, and 130 cancellation. See [recovery](docs/RECOVERY.md) before retrying.
 - `scripts/handoff.sh artifact FILE` validates the shape of an exported artifact. The separate `scripts/handoff.sh ROLE FILE` form checks historical role envelopes. Neither grants approval or certifies evidence.
 
+## Let an agent operate it
+
+In a project with the [opt-in pointer](#optional-installation-and-migration), describe the change to your interactive agent in ordinary words. The [session instructions](SESSION.md#run-the-harness-for-the-owner) tell it to write the plan, run the harness and show you the final diff. It asks for your approval before the harness commits, and it does not merge or push unless you ask. These are instructions to the agent, not an enforced control.
+
 ## Optional installation and migration
 
 From the target directory, run `bash /absolute/path/to/checkout/install.sh`. This refreshes the shipped files in the shared home, appends a single pointer to `AGENTS.md` and leaves other project guidance intact. No agent, credentials, executable on PATH or background hooks are installed. Use the same `FACTORY_HOME` for installation and invocation. Run the installed `scripts/run.sh` directly. Removing the pointer opts out future interactive sessions. Explicit invocations and existing runs remain independent.
