@@ -92,8 +92,8 @@ def _walk(project):
     return scan.entries
 
 
-def _tracked(project, git):
-    """Tracked files plus untracked files that git does not ignore."""
+def _tracked(project, git, nested=False):
+    """Tracked files plus untracked files that git does not ignore. nested tolerates new repositories."""
     scan = _Scan(GIT_LIMITS)
     folders = {"": True}
 
@@ -114,6 +114,9 @@ def _tracked(project, git):
     for path in listed:
         full = project / path
         if path.endswith("/"):
+            if nested:
+                scan.put(path, "nested repository")
+                continue
             raise ValueError(f"nested git repositories are not supported: {printable(path)}")
         if not real(os.path.dirname(path)) or not os.path.lexists(full) or (
                 path not in modules and full.is_dir() and not full.is_symlink()):
@@ -135,9 +138,9 @@ def _submodule(full, path, commit):
     return commit
 
 
-def _snapshot(project, git=None):
+def _snapshot(project, git=None, nested=False):
     try:
-        return _tracked(project, git) if git else _walk(project)
+        return _tracked(project, git, nested) if git else _walk(project)
     except (OSError, RecursionError) as error:
         raise ValueError(f"cannot snapshot project: {error.strerror if isinstance(error, OSError) else error}") from None
 
@@ -174,10 +177,11 @@ def _changed(before, after):
 
 
 class Verifier:
-    def __init__(self, project: Path, *, required=None, git=None, prefix=(), env=None):
+    def __init__(self, project: Path, *, required=None, git=None, prefix=(), env=None, isolated=False):
         self.project = project.resolve(strict=True)
         self.git = git or (Git(self.project) if os.path.lexists(self.project / ".git") else None)
         self.prefix = command(list(prefix)) if prefix else []  # Trusted wrapper, such as a container.
+        self.isolated = isolated  # The caller restores the tree afterwards, so new files are harmless.
         self.env = dict(env or {})  # Added to the minimal default environment.
         self.required = ({"high": {"security", "review"}} if required is None else required)
 
@@ -220,6 +224,14 @@ class Verifier:
                                                     + (f": {detail}" if detail else ""))
         return check
 
+    def _effects(self, before):
+        """Return (all, created) paths that differ now. Created ones are new and unknown to HEAD."""
+        paths = _changed(before, _snapshot(self.project, self.git, nested=self.isolated))
+        created = {path for path in paths if self.isolated and path not in before}
+        if created:
+            created -= set(self.git.names("ls-tree", "-r", "-z", "--name-only", "HEAD"))
+        return paths, created
+
     @staticmethod
     def _unusable(check):
         return (f"gate {check['name']}: {check['reason']}. This is a problem with the command, not with the "
@@ -246,7 +258,7 @@ class Verifier:
         try:
             before = _snapshot(self.project, self.git)
             check = self._execute(gates[name], duration(task.get("timeout", 600)), cancel)
-            changed = _changed(before, _snapshot(self.project, self.git))
+            changed, _ = self._effects(before)
         except ValueError as exc:
             raise ToolError(str(exc)) from None
         protected = [path for path in changed if is_protected(task, path)]
@@ -285,15 +297,18 @@ class Verifier:
         if cancel is not None and cancel.is_set():
             return dict(result, reason="cancelled")
         try:
-            changed = _changed(before, _snapshot(self.project, self.git))
+            paths, created = self._effects(before)
         except ValueError as exc:
             return dict(result, status="FAILED" if result["critical"] else "UNVERIFIED", reason=str(exc))
+        result["created"] = [printable(path) for path in sorted(created)[:50]]
+        changed = [path for path in paths if path not in created]
         if changed:
             result["changed"] = [printable(path) for path in changed[:50]]
             result["reason"] = "project changed while checking: " + summarize(changed)
-        protected = [path for path in changed if is_protected(task, path)]
+        # A new file here could change how a later gate behaves, for example tests/conftest.py.
+        protected = [path for path in paths if is_protected(task, path)]
         if protected:
-            return dict(result, status="FAILED", protected=True,
+            return dict(result, status="FAILED",
                         reason="a gate changed protected paths: " + summarize(protected))
         if result["critical"]:
             return dict(result, status="FAILED")

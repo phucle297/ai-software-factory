@@ -120,7 +120,7 @@ def compose(store, home, state, config, workspace=None, cancel=None):
     project = workspace.root if workspace else Path(state["project"])
     git = workspace.git if workspace else None
     verifier = Verifier(project, git=git, prefix=config.get("gate_prefix", ()),
-                        env=gate_environment(config))
+                        env=gate_environment(config), isolated=workspace is not None)
     tools = Tools(project, isolated=workspace.ignores if workspace else None, git=git,
                   check=partial(verifier.check, cancel=cancel))
     policy = (ROOT / "PHILOSOPHY.md").read_text()

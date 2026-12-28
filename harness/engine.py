@@ -530,10 +530,8 @@ class Engine:
 
     def _verify(self, task):
         try:
-            before = self.workspace.checkpoint() if self.workspace else None
-            evidence = self.verifier.verify(deepcopy(task), cancel=self.cancel)
-            if before and evidence.get("protected"):
-                self.workspace.restore(before)
+            with self._undo() if self.workspace else nullcontext():
+                evidence = self.verifier.verify(deepcopy(task), cancel=self.cancel)
         except (OSError, ValueError) as exc:
             evidence = dict(status="UNVERIFIED", reason=str(exc), checks=[])
         status = evidence["status"]
