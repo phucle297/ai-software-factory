@@ -9,7 +9,16 @@ for file in install.sh scripts/*.sh; do bash -n "$file" || exit 1; done
 git diff --check
 ```
 
+GitHub Actions runs these checks on Linux and macOS with Python 3.10 and the latest stable version.
+
 The tests use disposable directories, actual SQLite databases, local executables and deterministic runtimes. They must run offline and must never install into a developer's real home. Use `FACTORY_HOME="$(mktemp -d)" ./scripts/run.sh --demo` for a manual smoke test. Review the generated state, trace and work product together.
+
+Two smoke tests call a real coding agent and are skipped by default. Each fixes one small bug in a temporary repository and prints the cost, or the token counts if the CLI reports no cost. They use your signed-in CLI and are billed to your account. Set the variable to a model id.
+
+```bash
+AISF_LIVE_CLAUDE=claude-haiku-5-5 python3 -m unittest tests.test_live -v
+AISF_LIVE_CODEX=MODEL_ID python3 -m unittest tests.test_live -v
+```
 
 ## Making a change
 

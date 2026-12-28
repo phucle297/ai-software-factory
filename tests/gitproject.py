@@ -37,6 +37,8 @@ def gate(program, covers, name="unit"):
 
 
 class GitProject(unittest.TestCase):
+    timeout = 60  # Seconds for one CLI call.
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -80,7 +82,7 @@ class GitProject(unittest.TestCase):
 
     def cli(self, *args, code=0):
         result = subprocess.run([ENTRY, *map(str, args)], cwd=self.project, env=self.env,
-                                capture_output=True, text=True, timeout=60)
+                                capture_output=True, text=True, timeout=self.timeout)
         self.stderr = result.stderr
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         return json.loads(result.stdout) if result.stdout else None

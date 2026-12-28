@@ -81,7 +81,8 @@ class NativeTests(NativeProject):
         self.assertFalse([arg for arg in call["argv"] if "dangerous" in arg or "bypass" in arg])
         key = {"claude": "ANTHROPIC_API_KEY", "codex": "CODEX_API_KEY"}[self.kind]
         self.assertIn(key, call["env"])
-        extra = {"HOME", "USER", "PATH", "LANG", "PYTHONDONTWRITEBYTECODE", "LC_CTYPE", key}
+        extra = {"HOME", "USER", "PATH", "LANG", "PYTHONDONTWRITEBYTECODE", "LC_CTYPE", key,
+                 "__CF_USER_TEXT_ENCODING"}  # macOS adds this one to every process.
         self.assertLessEqual(call["env"].keys(), extra)
         for text in ('"protected_paths"', "Do not commit", "work"):
             self.assertIn(text, call["prompt"])
