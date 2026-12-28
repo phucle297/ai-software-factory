@@ -34,7 +34,7 @@ A custom composition root can use these ports directly. Configuration is deliber
 
 ## Sources of truth
 
-Run state schema 3 contains the original goal, resolved project, worktree and final diff records, graph, agents, attempt counters, approvals, dead letters and artifacts. Trace events aid diagnosis. The JSON snapshot governs recovery. Project files and the SQLite memory store have independent lifetimes. They do not participate in one distributed transaction. A crash can leave a completed file operation with a pending ledger entry. Inspect it before continuing.
+Run state schema 4 contains the original goal, resolved project, worktree and final diff records, graph, agents, attempt counters, approvals, dead letters and artifacts. Trace events aid diagnosis. The JSON snapshot governs recovery. Project files and the SQLite memory store have independent lifetimes. They do not participate in one distributed transaction. A crash can leave a completed file operation with a pending ledger entry. Inspect it before continuing.
 
 Artifacts use schema 1 with a unique ID, kind, project, task, author, timestamp, status, content and optional provenance. References must belong to the run. Task specifications and acceptance criteria carry explicit lists. Architecture decisions, research findings, implementation plans, code changes, review findings and the final report carry summaries. Tool results retain the result separately from the prompt. Test evidence comes from the verifier. Checkpoint and handoff contracts preserve the objective, completed and remaining work, decisions, constraints, issues, artifact references and next action.
 

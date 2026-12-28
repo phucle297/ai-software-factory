@@ -38,7 +38,7 @@ EDIT = "pathlib.Path('app.py').write_text('value = 2\\n')\n"
 CHECK = "print('need two');assert open('app.py').read() == 'value = 2\\n'"
 
 
-class NativeTests(GitProject):
+class NativeProject(GitProject):
     kind, reply = "claude", CLAUDE
 
     def setUp(self):
@@ -71,6 +71,8 @@ class NativeTests(GitProject):
     def calls(self):
         return [json.loads(line) for line in (self.bin / "calls.jsonl").read_text().splitlines()]
 
+
+class NativeTests(NativeProject):
     def test_edits_worktree_with_safe_flags_and_minimal_environment(self):
         self.script(EDIT)
         blocked = self.cli("--plan", self.plan(self.task), code=2)
@@ -79,7 +81,8 @@ class NativeTests(GitProject):
         self.assertFalse([arg for arg in call["argv"] if "dangerous" in arg or "bypass" in arg])
         key = {"claude": "ANTHROPIC_API_KEY", "codex": "CODEX_API_KEY"}[self.kind]
         self.assertIn(key, call["env"])
-        extra = {"HOME", "USER", "PATH", "LANG", "PYTHONDONTWRITEBYTECODE", "LC_CTYPE", key}
+        extra = {"HOME", "USER", "PATH", "LANG", "PYTHONDONTWRITEBYTECODE", "LC_CTYPE", key,
+                 "__CF_USER_TEXT_ENCODING"}  # macOS adds this one to every process.
         self.assertLessEqual(call["env"].keys(), extra)
         for text in ('"protected_paths"', "Do not commit", "work"):
             self.assertIn(text, call["prompt"])

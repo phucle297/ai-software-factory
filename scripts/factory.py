@@ -76,13 +76,28 @@ def settings(home, demo):
     config = read_object(path)
     check_secrets(config)
     if config.keys() - {"runtimes", "models", "context", "parallel_tokens", "parallel_cost",
-                      "gate_prefix"}:
+                      "gate_prefix", "gate_env"}:
         raise ValueError("unknown configuration fields")
     if not config.get("models") or not isinstance(config.get("runtimes"), dict) or not config["runtimes"]:
         raise ValueError("configure a nonempty model list and runtime map")
     if "gate_prefix" in config:
         command(config["gate_prefix"])
+    gate_environment(config)
     return config
+
+
+def gate_environment(config):
+    """Resolve gate_env against this process. Set values win over inherited ones."""
+    spec = config.get("gate_env", {})
+    if not isinstance(spec, dict) or spec.keys() - {"pass", "set"}:
+        raise ValueError("gate_env accepts only pass and set")
+    inherit, fixed = spec.get("pass", []), spec.get("set", {})
+    if (not isinstance(inherit, list) or not isinstance(fixed, dict)
+            or not all(isinstance(name, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+                       for name in [*inherit, *fixed])
+            or not all(isinstance(value, str) and "\0" not in value for value in fixed.values())):
+        raise ValueError("gate_env needs a list of variable names in pass and text values in set")
+    return {**{name: os.environ[name] for name in inherit if name in os.environ}, **fixed}
 
 
 def compose(store, home, state, config, workspace=None, cancel=None):
@@ -104,7 +119,8 @@ def compose(store, home, state, config, workspace=None, cancel=None):
         raise ValueError(f"runtimes {sorted(skipped)} edit files directly and need a git project")
     project = workspace.root if workspace else Path(state["project"])
     git = workspace.git if workspace else None
-    verifier = Verifier(project, git=git, prefix=config.get("gate_prefix", ()))
+    verifier = Verifier(project, git=git, prefix=config.get("gate_prefix", ()),
+                        env=gate_environment(config), isolated=workspace is not None)
     tools = Tools(project, isolated=workspace.ignores if workspace else None, git=git,
                   check=partial(verifier.check, cancel=cancel))
     policy = (ROOT / "PHILOSOPHY.md").read_text()
@@ -208,7 +224,7 @@ def describe(state):
                             "tool": approval["call"]["name"] if approval else None})
     final, delivery = state.get("final"), None
     if final and not final["approved"]:
-        pending.append(dict({key: final[key] for key in ("diff", "diff_sha256", "files",
+        pending.append(dict({key: final[key] for key in ("tree", "diff", "diff_sha256", "files",
                                                           "dependency_changes", "deletions",
                                                           "possible_credentials")},
                             task=None, reason="approve the final diff", approval_id=final["id"], tool=None))
@@ -296,7 +312,7 @@ def main(argv):
                 store.save(state)
             workspace = None
             if state["worktree"]:
-                workspace = Workspace(state, run)
+                workspace = Workspace(state, run, gate_environment(config))
                 try:
                     workspace.prepare(lambda: store.save(state), cancel)
                 except ValueError:

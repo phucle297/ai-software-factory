@@ -6,7 +6,7 @@ from pathlib import Path, PurePosixPath
 from re import fullmatch
 
 
-SCHEMA = 3
+SCHEMA = 4
 DEFAULTS = {
     "requires": ["implement"], "depends": [], "priority": 0, "parent": None,
     "resources": [], "parallel": False, "max_attempts": 5, "timeout": 600,

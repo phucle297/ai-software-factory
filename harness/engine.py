@@ -1,6 +1,8 @@
 """Single-writer coordinator. Worker threads receive independent JSON snapshots."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
+from functools import partial
 import hashlib
 import json
 from math import isfinite
@@ -49,6 +51,7 @@ class Engine:
         self.context, self.memory, self.artifacts = context, memory, artifacts
         self.tools, self.verifier, self.system = tools, verifier, system
         self.scheduler, self.workers, self.backoff = scheduler, workers, backoff
+        self.trial = None  # Checkout for the checks of native agents, kept for the rest of this process.
         self.workspace = workspace  # Set for git projects. None keeps in-place execution.
 
     def _spec(self, task):
@@ -178,21 +181,49 @@ class Engine:
                 return role
         raise ValueError("no matching role and tool permissions")
 
+    @contextmanager
+    def _undo(self):
+        """Gates run project code that can write anywhere. Put the worktree back afterwards."""
+        info = self.workspace.info
+        info["restore"] = before = self.workspace.checkpoint()
+        self.store.save(self.state)  # A resume undoes the changes if this process stops in between.
+        try:
+            yield
+        finally:
+            self.workspace.restore(before)
+            info["restore"] = None
+
+    def _undo_interrupted(self):
+        info = self.workspace.info if self.workspace else {}
+        if info.get("restore"):
+            discarded = self.workspace.restore(info["restore"])
+            info["restore"] = None
+            self.store.event("restored", reason="A gate was interrupted", discarded=discarded)
+
+    def _preflight(self):
+        """Find commands that cannot run before a model is paid to satisfy them."""
+        if not self.workspace or self.workspace.info["preflight_done"]:
+            return None
+        with self._undo():
+            problem = self.verifier.preflight(deepcopy(list(self.tasks.values())), cancel=self.cancel)
+        self.store.event("preflight", problem=problem)
+        if not problem and not self.cancel.is_set():
+            self.workspace.info["preflight_done"] = True
+        return problem
+
     def _tool(self, task, call, approved=False):
         role = self._role(task)
         task.update(status="RUNNING", operation=deepcopy(call))
         self.store.save(self.state)  # Consume an approval before the broker can act.
         try:
-            before = self.workspace.checkpoint() if self.workspace and call["name"] == "check" else None
-            try:
-                result = self.tools.execute(deepcopy(task), deepcopy(role), deepcopy(call), approved=approved)
-            except ToolError as exc:
-                if approved:
-                    raise
-                result = {"error": str(exc)}  # Bounded by max_steps.
-            finally:
-                if before:
-                    self.workspace.restore(before)  # Gates run project code that can write anywhere.
+            with self._undo() if self.workspace and call["name"] == "check" else nullcontext():
+                try:
+                    result = self.tools.execute(deepcopy(task), deepcopy(role), deepcopy(call),
+                                                approved=approved)
+                except ToolError as exc:
+                    if approved:
+                        raise
+                    result = {"error": str(exc)}  # Bounded by max_steps.
         except ApprovalRequired as exc:
             task.pop("operation")
             if approved:
@@ -368,11 +399,48 @@ class Engine:
         self.store.save(self.state)
         return runtime, request
 
-    def _invoke(self, runtime, request, timeout):
+    def _granted(self, task):
+        role = self.roles[self.life.owner(task)["role"]]
+        return set(role["tools"]) & set(task["tools"] or role["tools"])
+
+    def _checks(self, task, runtime):
+        """Offer a native agent the gates of its own task, if the role and the task allow check."""
+        if not getattr(runtime, "native", False) or "check" not in self._granted(task):
+            return {}
+        return {"gates": [gate["name"] for gate in task["gates"]], "check": partial(self._try_gate, deepcopy(task))}
+
+    def _try_gate(self, task, name, cancel):
+        """Run a gate on a copy of the agent's current files. Called while the agent is still working.
+
+        The worktree is only read here. Restoring it could discard edits made during the gate."""
+        tree = self.workspace.checkpoint()
+        if self.trial is None:
+            scratch = self.workspace.scratch("check")
+            try:
+                scratch.open(self.workspace.base_tree(), cancel)
+            except BaseException:
+                scratch.discard()
+                raise
+            self.trial = scratch
+        self.trial.restore(tree)
+        result = self.verifier.at(self.trial.root, self.trial.git).check(task, name, cancel=cancel)
+        self.store.event("native_check", task_id=task["id"], gate=name, status=result["status"])
+        return result
+
+    @contextmanager
+    def _trials(self):
+        try:
+            yield
+        finally:
+            if self.trial:
+                self.trial.discard()
+                self.trial = None
+
+    def _invoke(self, runtime, request, timeout, checks):
         def emit(chunk):
             self.store.event("stream", task_id=request["task_id"], agent_id=request["agent_id"],
                              size=len(json.dumps(chunk)))
-        return runtime.invoke(deepcopy(request), timeout=timeout, emit=emit, cancel=self.cancel)
+        return runtime.invoke(deepcopy(request), timeout=timeout, emit=emit, cancel=self.cancel, **checks)
 
     def _usage(self, task, request, response):
         usage = self.router.usage(request["model"], response.get("usage", {}),
@@ -432,10 +500,8 @@ class Engine:
         except ValueError as exc:
             problem = str(exc)
         else:
-            role = self.roles[self.life.owner(task)["role"]]
-            tools = set(role["tools"]) & set(task["tools"] or role["tools"])
             denied = [path for path in changed if not self._allows(task, path)]
-            if changed and not tools & {"write", "edit"}:
+            if changed and not self._granted(task) & {"write", "edit"}:
                 problem = "files from a read-only task: " + summarize(changed)
             elif denied:
                 problem = "files outside the task scope or in protected paths: " + summarize(denied)
@@ -501,12 +567,13 @@ class Engine:
 
     def _verify(self, task):
         try:
-            before = self.workspace.checkpoint() if self.workspace else None
-            evidence = self.verifier.verify(deepcopy(task), cancel=self.cancel)
-            if before and evidence.get("protected"):
-                self.workspace.restore(before)
+            with self._undo() if self.workspace else nullcontext():
+                evidence = self.verifier.verify(deepcopy(task), cancel=self.cancel)
         except (OSError, ValueError) as exc:
             evidence = dict(status="UNVERIFIED", reason=str(exc), checks=[])
+        self._judge(task, evidence)
+
+    def _judge(self, task, evidence):
         status = evidence["status"]
         if status == "VERIFIED" and (not task["gates"] or not evidence["checks"]
                                      or evidence.get("critical")):
@@ -557,7 +624,8 @@ class Engine:
             if invocation:
                 prepared.append((task, *invocation))
         self.store.event("batch", tasks=[task["id"] for task, _, _ in prepared], **wave)
-        pending = [(task, request, pool.submit(self._invoke, runtime, request, task["timeout"]))
+        pending = [(task, request, pool.submit(self._invoke, runtime, request, task["timeout"],
+                                              self._checks(task, runtime)))
                    for task, runtime, request in prepared]
         for task, request, future in pending:
             self._receive(task, request, future)
@@ -593,12 +661,54 @@ class Engine:
         self.store.event("run", run_id=self.state["id"], status=status)
         return self.state
 
+    def _verify_clean(self, tree):
+        """Run setup and every gate on exactly this tree in a fresh checkout.
+
+        Return None if it passed, a finished state if the run stops, or False if a task needs more work."""
+        if self.state.get("clean", {}).get("tree") == tree:
+            return None
+        self.store.event("clean_verification", tree=tree)
+        scratch, passed = self.workspace.scratch("final"), {}
+        try:
+            try:
+                scratch.open(tree, self.cancel)
+            except (OSError, ValueError) as exc:
+                if self.cancel.is_set():
+                    return self._finish("CANCELLED")
+                self.state["blocked"] = f"cannot prepare a clean checkout of the final files: {exc}"
+                return self._finish("BLOCKED")
+            verifier = self.verifier.at(scratch.root, scratch.git)
+            for task in self.tasks.values():
+                try:
+                    evidence = verifier.verify(deepcopy(task), cancel=self.cancel)
+                    scratch.restore(tree)
+                except (OSError, ValueError) as exc:
+                    evidence = dict(status="UNVERIFIED", reason=str(exc), checks=[])
+                if self.cancel.is_set():
+                    return self._finish("CANCELLED")
+                evidence["clean"] = True
+                if evidence["status"] != "VERIFIED":
+                    detail = evidence.get("reason") or "See the failed checks."
+                    evidence["reason"] = ("The result does not hold in a clean checkout of the final files, "
+                                          "without ignored files left in the worktree. " + detail)
+                    self._judge(task, evidence)
+                    self.store.save(self.state)
+                    return False
+                passed[task["id"]] = self.life.record(task, "test_evidence", evidence, "verifier")
+        finally:
+            scratch.discard()
+        self.state["clean"] = {"tree": tree, "evidence": passed}
+        self.store.save(self.state)
+        return None
+
     def _deliver(self):
-        """Every gate passed. Hold a worktree's combined diff for one operator decision."""
-        final, paths = self.workspace.review() if self.workspace else (None, [])
-        if final is None:
-            self.state.pop("final", None)
+        """Every gate passed. Hold a worktree's combined diff for one operator decision.
+
+        Return None if the clean verification sent a task back."""
+        if not self.workspace:
             return self._finish("SUCCEEDED")
+        final, paths = self.workspace.review()
+        tree = self.workspace.info["tree"]
         previous = self.state.get("final")
         stray = [p for p in paths if not any(self._allows(t, p) for t in self.tasks.values())]
         if stray:
@@ -606,6 +716,12 @@ class Engine:
             self.state["blocked"] = ("files changed outside every task scope or in protected paths: "
                                      + summarize(stray))
             return self._finish("BLOCKED")
+        stopped = self._verify_clean(tree)
+        if stopped is not None:
+            return stopped or None
+        if final is None:
+            self.state.pop("final", None)
+            return self._finish("SUCCEEDED")
         if previous and previous["approved"]:
             if previous["id"] == final["id"]:
                 previous["commit"] = self.workspace.commit(final)
@@ -634,6 +750,7 @@ class Engine:
         if state["status"] in ("SUCCEEDED", "FAILED"):
             return state
         self.store.event("run", run_id=state["id"], project=state["project"], status="RUNNING")
+        self._undo_interrupted()
         self._recover()
         if self.cancel.is_set():
             return self._finish("CANCELLED")
@@ -641,8 +758,12 @@ class Engine:
         state["status"] = "RUNNING"
         state.pop("blocked", None)
         self.store.save(state)
+        problem = self._preflight()
+        if problem:
+            state["blocked"] = problem
+            return self._finish("BLOCKED")
         self._refresh()
-        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+        with self._trials(), ThreadPoolExecutor(max_workers=self.workers) as pool:
             while not self.cancel.is_set():
                 tasks = list(self.tasks.values())
                 if all(t["status"] == "SUCCEEDED" for t in tasks):
@@ -650,7 +771,9 @@ class Engine:
                     if self.cancel.is_set():
                         break
                     if all(t["status"] == "SUCCEEDED" for t in tasks):
-                        return self._deliver()
+                        finished = self._deliver()
+                        if finished:
+                            return finished
                     continue
                 blocked = [t for t in tasks if t["status"] == "BLOCKED"]
                 candidates = [t for t in tasks if t["status"] in ("PENDING", "READY")

@@ -4,8 +4,9 @@ Use a trusted project, trusted runtime executable and operator-reviewed verifica
 
 ## What the harness does not contain
 
-- **Gates execute agent-written code on your host.** A test suite imports the files a worker has just written. That code runs as your user, with your files and network, before you review the diff. The `check` tool does the same during a task.
+- **Gates execute agent-written code on your host.** A test suite imports the files a worker has just written. That code runs as your user, with your files and network, before you review the diff. The `check` tool does the same during a task. This includes checks requested by Codex, which run outside its sandbox.
 - **Setup commands run on your host** as your user, including dependency install scripts.
+- **`gate_env` values reach agent-written code.** Do not pass credentials unless the tests need them. Output masking recognizes only values whose variable name looks like a credential, such as `API_TOKEN`.
 - **Claude Code and Codex run with your user's permissions.** Their own permission checks and sandbox are the only limits while they run. The harness inspects the worktree afterwards. It cannot see or undo changes elsewhere, including your checkout, your home directory, ignored files and shared git configuration.
 - **A worktree is not a sandbox.** It separates changes for review. It does not limit what a process can read, write or contact.
 
@@ -34,7 +35,7 @@ Stopping the harness kills the wrapper process. Make sure the container also sto
 | Claude Code and Codex | Runs alone in the worktree with an allowlisted environment and the CLI's own permission checks. Every change is compared with the task scope and undone on a violation. | Review `bypass_permissions` and the CLI's configuration. The process keeps your user's permissions. |
 | Verification process | Only trusted plan or CLI commands run. The harness records process results independently. | Commands execute in the project and can run project code. Isolate tests and keep gate definitions outside agent write scope. |
 
-The harness passes a system search path, a locale and a bytecode setting to child processes. Never put credentials in arguments, goals, plans, answers, configuration or session handles. The Claude Code and Codex adapters add only the variables named in their `env` allowlist and mask those values in errors and summaries. For other providers, use a trusted runtime with a separate credential boundary.
+The harness passes a system search path, a locale and a bytecode setting to child processes. Gates and setup also get the variables in [`gate_env`](docs/VERIFICATION.md#gate-environment). Never put credentials in arguments, goals, plans, answers, configuration or session handles. The Claude Code and Codex adapters add only the variables named in their `env` allowlist and mask those values in errors and summaries. For other providers, use a trusted runtime with a separate credential boundary.
 
 ## File tools
 
