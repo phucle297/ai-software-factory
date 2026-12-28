@@ -1,0 +1,163 @@
+"""Project-relative file tools and the approval boundary for trusted extensions."""
+
+import contextlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+
+from .ports import ApprovalRequired
+
+_LIMIT = 1 << 20
+_CREDENTIAL = re.compile(r"token|secret|password|passwd|api[_-]?key|private_key|credential", re.I)
+_SECRET = re.compile(
+    r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|"
+    r"\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{16})\b|"
+    r"\bBearer\s+[a-z0-9._~+/=-]{8,}|"
+    r"(?:api[_-]?key|token|secret|password|passwd|authorization)['\"]?\s*[:=]\s*['\"]?[^\s,'\";}\\]+",
+    re.I,
+)
+_PRIVATE = re.compile(
+    r"\.git|\.hg|\.svn|\.ssh|\.aws|\.gnupg|\.config|\.netrc|\.npmrc|\.pypirc|"
+    r"\.env(?:\..*)?|id_(?:rsa|ed25519|ecdsa)|credentials(?:\..*)?|.*\.(?:pem|key|p12|pfx)",
+    re.I,
+)
+_MANIFEST = re.compile(
+    r"package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|"
+    r"pyproject\.toml|poetry\.lock|uv\.lock|requirements.*\.txt|cargo\.(?:toml|lock)|"
+    r"go\.(?:mod|sum)|gemfile(?:\.lock)?|composer\.(?:json|lock)|Pipfile(?:\.lock)?",
+    re.I,
+)
+
+
+def check_secrets(value):
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, allow_nan=False)
+    # Match assignments embedded in JSON strings as well as top-level fields.
+    if (_SECRET.search(text.replace(r'\"', '"')) or any(
+            len(v) >= 8 and _CREDENTIAL.search(k) and v in text for k, v in os.environ.items())):
+        raise ValueError("possible credential exposure")
+
+
+def _path(value):
+    if (not isinstance(value, str) or "\\" in value or "\0" in value
+            or any(part in ("", ".", "..") for part in value.split("/"))):
+        raise ValueError("expected a project-relative path")
+    path = Path(value)
+    for part in path.parts:
+        if _PRIVATE.fullmatch(part) and part not in (".env.example", ".env.sample", ".env.template"):
+            raise ValueError("protected path")
+    return path
+
+
+@contextlib.contextmanager
+def _parent(project, path):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with contextlib.ExitStack() as stack:
+        fd = os.open(project, flags)
+        stack.callback(os.close, fd)
+        for part in path.parts[:-1]:
+            fd = os.open(part, flags, dir_fd=fd)
+            stack.callback(os.close, fd)
+        yield fd
+
+
+def _regular(info):
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("expected a single regular file")
+
+
+def _write(fd, target, data, approved):
+    try:
+        info = os.stat(target, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        info = None
+    if info:
+        _regular(info)
+    if not approved and (info or _MANIFEST.fullmatch(target)):
+        raise ApprovalRequired("approve file replacement or dependency change")
+    temp = ".write-" + secrets.token_hex(16)
+    out = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(out, "wb") as f:
+            f.write(data)
+            if info:
+                os.fchmod(f.fileno(), info.st_mode & 0o777)
+            f.flush()
+            os.fsync(f.fileno())
+        if info:
+            os.replace(temp, target, src_dir_fd=fd, dst_dir_fd=fd)
+        else:
+            # Creation must never replace a file that appeared after the check.
+            os.link(temp, target, src_dir_fd=fd, dst_dir_fd=fd)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp, dir_fd=fd)
+    return {"bytes": len(data)}
+
+
+class Tools:
+    def __init__(self, project: Path, *, policy=None, extensions=None):
+        self.project = project.resolve(strict=True)
+        self.policy = policy
+        self.extensions = dict(extensions or {})
+        if {"read", "write"} & self.extensions.keys():
+            raise ValueError("cannot override file tools")
+
+    def execute(self, task, role, call, *, approved=False):
+        if (not isinstance(call, dict) or set(call) != {"name", "args"}
+                or not isinstance(call["name"], str) or not isinstance(call["args"], dict)
+                or type(approved) is not bool):
+            raise ValueError("invalid tool request")
+        name, args = call["name"], call["args"]
+        if not all(isinstance(source.get("tools"), list) and name in source["tools"]
+                   for source in (task, role)):
+            raise ValueError("tool permission denied")
+        check_secrets(call)
+        if name not in ("read", "write") and name not in self.extensions:
+            raise ValueError("unknown tool")
+        if self.policy is not None:
+            reason = self.policy(task, role, call)
+            if reason is not None:
+                if not isinstance(reason, str) or not reason.strip():
+                    raise ValueError("invalid approval policy result")
+                if not approved:
+                    raise ApprovalRequired(reason)
+        if name in self.extensions:
+            if not approved:
+                raise ApprovalRequired("approve external tool operation")
+            result = self.extensions[name](args)
+            check_secrets(result)
+            return result
+
+        if name == "read":
+            offset, limit = args.get("offset", 0), args.get("limit", _LIMIT)
+            if ("path" not in args or args.keys() - {"path", "offset", "limit"}
+                    or type(offset) is not int or offset < 0
+                    or type(limit) is not int or limit <= 0):
+                raise ValueError("invalid read arguments")
+        elif set(args) != {"path", "content"} or not isinstance(args["content"], str):
+            raise ValueError("invalid write arguments")
+        path = _path(args["path"])
+        roots = task.get("paths")
+        if not isinstance(roots, list) or not any(path.is_relative_to(_path(p)) for p in roots):
+            raise ValueError("file outside task scope")
+        try:
+            with _parent(self.project, path) as fd:
+                if name == "write":
+                    data = args["content"].encode()
+                    if len(data) > _LIMIT:
+                        raise ValueError("write limit exceeded")
+                    return _write(fd, path.name, data, approved)
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                with os.fdopen(os.open(path.name, flags, dir_fd=fd), "rb") as f:
+                    _regular(os.fstat(f.fileno()))
+                    data = f.read(_LIMIT + 1)
+                    if len(data) > _LIMIT:
+                        raise ValueError("read limit exceeded")
+                    text = data.decode()
+                    check_secrets(text)
+                    return {"content": text[offset:offset + limit]}
+        except (OSError, UnicodeError):
+            raise ValueError("file access failed") from None

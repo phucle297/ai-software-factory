@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
 scripts=$(dirname "${BASH_SOURCE[0]}")
-exec python3 "$scripts/factory.py" handoff "$@"
+exec python3 -I "$scripts/factory.py" handoff "$@"

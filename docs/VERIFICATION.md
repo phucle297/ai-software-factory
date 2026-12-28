@@ -1,0 +1,46 @@
+# Independent verification
+
+The operator defines executable checks before work starts. A worker's success response submits a result for verification. Only the verifier records gate outcomes. Keep assertions in a trusted plan or a separate, protected test suite. A zero exit code only demonstrates that the chosen command returned success. The operator is responsible for meaningful checks and honest coverage.
+
+## Define checks
+
+For a simple goal, `--check` takes a JSON argument array. For a plan, attach `gates` to the task. For example, this task verifies a file that should already exist in the project.
+
+```json
+{
+  "id": "check-greeting",
+  "objective": "Validate the greeting",
+  "acceptance": ["The greeting is Hello!"],
+  "gates": [
+    {
+      "name": "unit",
+      "argv": ["python3", "-I", "-c", "from pathlib import Path; assert Path('greeting.txt').read_text().strip() == 'Hello!'"],
+      "covers": ["The greeting is Hello!"],
+      "critical": true
+    }
+  ]
+}
+```
+
+Use unique names. Every item in `covers` must exactly match a criterion in `acceptance`. Use an empty array for a supplemental check. A gate is critical by default. The same command interface supports type checking, lint, unit and integration suites, builds, security checks, regression suites and review policies. Supply the commands for your project. A review gate could validate a trusted review record and fail for unresolved findings. The harness does not supply those project-specific tools or infer review quality.
+
+A task with `"risk":"high"` also needs successful gates named `security` and `review`. The default policy imposes no additional gate names for `normal` or `low`. Python integrations can replace this map with `Verifier(project, required={"high": {"security", "review", "integration"}})`.
+
+## Interpret results
+
+| Status | Meaning |
+| --- | --- |
+| `VERIFIED` | All configured checks passed, required gates passed, every criterion was covered and the project snapshot stayed stable. |
+| `PARTIALLY_VERIFIED` | Only noncritical checks failed, criteria are uncovered or required gate names are missing. |
+| `UNVERIFIED` | No gates ran, checks were interrupted or a stable snapshot was unavailable. |
+| `FAILED` | A critical check failed, could not execute or exceeded its bounds. |
+
+Only `VERIFIED` can satisfy the task. Inspect the run's `test_evidence` artifacts for missing gates, uncovered criteria and individual checks. For each attempted check, the verifier records the name, critical flag, coverage, UTC start time, elapsed milliseconds, exit code when available and SHA-256 hashes of the JSON argument array and both output streams. A status of `failed` with no exit code can include a bounded execution error. Raw stdout and stderr are discarded. Reproduce a failing command manually in an isolated environment when diagnostics are required.
+
+## Execution boundaries
+
+Checks run sequentially in the project directory with a restricted environment and no implicit shell. Use absolute tool paths for executables outside the system search path. The batch shares the task timeout as its own execution budget. Each process has a 4 MiB combined output cap. Keep verbose logs and build products outside the measured tree. See [process trust](../SECURITY.md).
+
+The verifier fingerprints relative names, file modes, file contents and symbolic link targets before and after checks. It skips `.git` and `__pycache__` directories and does not follow links. Each scan is limited to 25,000 entries, 256 MiB of regular file data and ten seconds. Special files, unreadable trees or exceeded bounds prevent verification. A persistent change during a successful check invalidates its evidence. The engine can recheck freshness using `current(evidence)`. Keep harness state outside the project.
+
+Snapshots cannot detect transient changes reverted between scans, external dependencies, data behind symbolic links or changes after final delivery. A saved report describes the past run. For larger projects or external build systems, implement the `Verification` port with a suitably scoped freshness strategy.
