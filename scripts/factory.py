@@ -75,10 +75,13 @@ def settings(home, demo):
         raise ValueError(f"configure {path} first or use --demo for an isolated local run")
     config = read_object(path)
     check_secrets(config)
-    if config.keys() - {"runtimes", "models", "context", "parallel_tokens", "parallel_cost"}:
+    if config.keys() - {"runtimes", "models", "context", "parallel_tokens", "parallel_cost",
+                      "gate_prefix"}:
         raise ValueError("unknown configuration fields")
     if not config.get("models") or not isinstance(config.get("runtimes"), dict) or not config["runtimes"]:
         raise ValueError("configure a nonempty model list and runtime map")
+    if "gate_prefix" in config:
+        command(config["gate_prefix"])
     return config
 
 
@@ -101,7 +104,7 @@ def compose(store, home, state, config, workspace=None, cancel=None):
         raise ValueError(f"runtimes {sorted(skipped)} edit files directly and need a git project")
     project = workspace.root if workspace else Path(state["project"])
     git = workspace.git if workspace else None
-    verifier = Verifier(project, git=git)
+    verifier = Verifier(project, git=git, prefix=config.get("gate_prefix", ()))
     tools = Tools(project, isolated=workspace.ignores if workspace else None, git=git,
                   check=partial(verifier.check, cancel=cancel))
     policy = (ROOT / "PHILOSOPHY.md").read_text()
@@ -206,7 +209,8 @@ def describe(state):
     final, delivery = state.get("final"), None
     if final and not final["approved"]:
         pending.append(dict({key: final[key] for key in ("diff", "diff_sha256", "files",
-                                                          "dependency_changes", "deletions")},
+                                                          "dependency_changes", "deletions",
+                                                          "possible_credentials")},
                             task=None, reason="approve the final diff", approval_id=final["id"], tool=None))
     elif final and final.get("commit"):
         branch = state["worktree"]["branch"]

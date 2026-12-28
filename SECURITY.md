@@ -2,6 +2,27 @@
 
 Use a trusted project, trusted runtime executable and operator-reviewed verification commands. Run untrusted code in a disposable environment with restricted filesystem access, network egress and credentials. Keep the harness home outside the project and restrict it to its operator. Run state can include complete tool results, proposed file contents, memory and approval records.
 
+## What the harness does not contain
+
+- **Gates execute agent-written code on your host.** A test suite imports the files a worker has just written. That code runs as your user, with your files and network, before you review the diff. The `check` tool does the same during a task.
+- **Setup commands run on your host** as your user, including dependency install scripts.
+- **Claude Code and Codex run with your user's permissions.** Their own permission checks and sandbox are the only limits while they run. The harness inspects the worktree afterwards. It cannot see or undo changes elsewhere, including your checkout, your home directory, ignored files and shared git configuration.
+- **A worktree is not a sandbox.** It separates changes for review. It does not limit what a process can read, write or contact.
+
+Run the whole harness in a disposable container or virtual machine for untrusted work. To isolate only the gates, set a trusted `gate_prefix` in `harness.json`.
+
+```json
+{"gate_prefix": ["/opt/aisf/gate-in-container"]}
+```
+
+The harness puts this argument array in front of every gate command, for both verification and `check`. It starts in the project or worktree directory. For example, the wrapper script can contain the following line.
+
+```sh
+exec docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" my-test-image "$@"
+```
+
+Stopping the harness kills the wrapper process. Make sure the container also stops, for example with a time limit inside it. `gate_prefix` does not cover setup, runtimes or your own executables. A worktree's `.git` file points to the main repository, so git commands inside such a container need that path mounted as well.
+
 ## Where controls apply
 
 | Boundary | Enforced behavior | Operator responsibility |
@@ -9,10 +30,11 @@ Use a trusted project, trusted runtime executable and operator-reviewed verifica
 | Tool request | The broker requires the tool in both the assigned role and the task. An unknown tool fails even with approval. | Grant only the necessary names and paths. |
 | Local files | Only UTF-8 files up to 1 MiB under explicit task paths. Links and special files are denied. | Protect the project from concurrent external writers and mount changes. |
 | Execution and network | No agent tool accepts a command or a URL. `check` can only run a gate the operator defined for the task. Extensions always need approval. | Inspect the code behind each extension and isolate it. |
-| Runtime process | Separate temporary working directory, argument vector, minimal environment, time and output limits. | The process retains the operating system permissions of the user, including network access. |
+| Command runtime | Separate temporary working directory, argument vector, minimal environment, time and output limits. | The process retains the operating system permissions of the user, including network access. |
+| Claude Code and Codex | Runs alone in the worktree with an allowlisted environment and the CLI's own permission checks. Every change is compared with the task scope and undone on a violation. | Review `bypass_permissions` and the CLI's configuration. The process keeps your user's permissions. |
 | Verification process | Only trusted plan or CLI commands run. The harness records process results independently. | Commands execute in the project and can run project code. Isolate tests and keep gate definitions outside agent write scope. |
 
-The harness passes a system search path, a locale and a bytecode setting to child processes. Never put credentials in arguments, goals, plans, answers, configuration or session handles. Use a trusted runtime with a separate credential boundary if a provider requires authentication.
+The harness passes a system search path, a locale and a bytecode setting to child processes. Never put credentials in arguments, goals, plans, answers, configuration or session handles. The Claude Code and Codex adapters add only the variables named in their `env` allowlist and mask those values in errors and summaries. For other providers, use a trusted runtime with a separate credential boundary.
 
 ## File tools
 
@@ -42,9 +64,7 @@ Protected names include source control metadata, common credential directories, 
 
 ## Git worktrees
 
-In a git project, tools, runtimes and gates use a worktree owned by the run. Writes inside the task scope proceed without an approval per file. External extensions still require one. Writes to ignored paths are refused because they would not be delivered. The combined diff blocks once for approval, bound to its SHA-256. Delivery is refused if a file changed outside every task's scope. The harness calls git with hooks and file system monitors disabled.
-
-**A worktree is not a sandbox.** It separates changes for review. It does not limit what a process can read, write or contact.
+In a git project, tools, runtimes and gates use a worktree owned by the run. Writes inside the task scope proceed without an approval per file. External extensions still require one. Writes to ignored paths are refused because they would not be delivered. The combined diff blocks once for approval, bound to its SHA-256. Delivery is refused if a file changed outside every task's scope. The report sets `possible_credentials` if the diff matches the secret patterns. The harness calls git with hooks and file system monitors disabled.
 
 ## Approval workflow
 

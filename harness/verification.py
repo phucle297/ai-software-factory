@@ -174,9 +174,10 @@ def _changed(before, after):
 
 
 class Verifier:
-    def __init__(self, project: Path, *, required=None, git=None):
+    def __init__(self, project: Path, *, required=None, git=None, prefix=()):
         self.project = project.resolve(strict=True)
         self.git = git or (Git(self.project) if os.path.lexists(self.project / ".git") else None)
+        self.prefix = command(list(prefix)) if prefix else []  # Trusted wrapper, such as a container.
         self.required = ({"high": {"security", "review"}} if required is None else required)
 
     def current(self, evidence):
@@ -188,11 +189,12 @@ class Verifier:
             return False  # The recheck reports the reason.
 
     def _execute(self, gate, timeout, cancel):
+        argv = [*self.prefix, *gate["argv"]]
         streams = {key: _Stream() for key in ("stdout", "stderr")}
         check = {
             "name": gate["name"], "covers": gate.get("covers", []),
             "critical": gate.get("critical", True),
-            "argv_sha256": hashlib.sha256(json.dumps(gate["argv"]).encode()).hexdigest(),
+            "argv_sha256": hashlib.sha256(json.dumps(argv).encode()).hexdigest(),
             "started": datetime.now(timezone.utc).isoformat(),
             "exit_code": None,
         }
@@ -200,7 +202,7 @@ class Verifier:
         try:
             if timeout <= 0:
                 raise ValueError("verification batch timed out")
-            check["exit_code"] = run(gate["argv"], cwd=self.project, timeout=timeout,
+            check["exit_code"] = run(argv, cwd=self.project, timeout=timeout,
                                      cancel=cancel, consume=lambda key, data: streams[key].update(data))
         except ValueError as exc:
             check["reason"] = str(exc)

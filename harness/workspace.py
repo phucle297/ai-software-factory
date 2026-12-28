@@ -9,9 +9,10 @@ import subprocess
 import tempfile
 
 from .process import run as execute
-from .security import is_manifest, printable, redact, tail
+from .security import has_secrets, is_manifest, printable, redact, tail
 
 SETUP_TIMEOUT = 3600
+PATCH_SCAN = 32 << 20
 _CONFIG = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "core.sparseCheckout=false",
            "core.safecrlf=false", "core.trustctime=true", "core.untrackedCache=false")
 
@@ -269,8 +270,11 @@ class Workspace:
             finally:
                 temporary.unlink(missing_ok=True)
         binding = [self.state["id"], self.state["project"], self.info["branch"], base, tree, digest.hexdigest()]
+        with patch.open("rb") as source:  # Native agents write files without the broker's check.
+            suspicious = has_secrets(source.read(PATCH_SCAN).decode("utf-8", "replace"))
         final = {"id": hashlib.sha256(json.dumps(binding).encode()).hexdigest(),
                 "base": base, "tree": tree, "diff": str(patch), "diff_sha256": digest.hexdigest(),
+                "possible_credentials": suspicious,
                 "files": [{"status": s, "path": printable(p)} for s, p in changed],
                 "dependency_changes": [printable(p) for _, p in changed if is_manifest(p)],
                 "deletions": [printable(p) for s, p in changed if s == "D"]}

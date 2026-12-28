@@ -120,6 +120,32 @@ class WorkspaceTests(GitProject):
         self.assertIn("tests/check.py", stray["blocked"])
         self.assertEqual(stray["pending"], [])
 
+    def test_gate_prefix_wraps_gates_and_checks_only(self):
+        log = self.base / "wrapped"
+        wrapper = self.base / "wrapper"
+        wrapper.write_text(f'#!/bin/sh\nprintf "%s|%s\\n" "$1" "$PWD" >> "{log}"\nshift\nexec "$@"\n')
+        wrapper.chmod(0o755)
+        path = self.home / "harness.json"
+        config = json.loads(path.read_text())
+        self.task["tools"].append("check")
+        plan = self.plan(self.task, setup=[["true"]],
+                         replies={"work": [[fix(), {"status": "tool", "summary": "check", "output": {
+                             "name": "check", "args": {"name": "unit"}}}]]})
+        for bad in ("docker", [], [1]):
+            path.write_text(json.dumps(dict(config, gate_prefix=bad)))
+            self.cli("--plan", plan, code=1)
+            self.assertFalse((self.home / "runs").exists())
+        path.write_text(json.dumps(dict(config, gate_prefix=[str(wrapper), "isolated"])))
+        self.cli("--plan", plan, code=2)
+        self.assertEqual(log.read_text().splitlines(), [f"isolated|{self.tree()}"] * 2)
+
+    def test_final_approval_warns_about_possible_credentials(self):
+        blocked = self.cli("--plan", self.plan(self.task, replies={"work": [[fix()]]}), code=2)
+        self.assertFalse(blocked["pending"][0]["possible_credentials"])
+        (self.tree() / "app.py").write_text("value = 2\nkey = 'ghp_" + "a1" * 18 + "'\n")
+        again = self.cli("--resume", self.run_folder, code=2)
+        self.assertTrue(again["pending"][0]["possible_credentials"])
+
     def test_no_changes_need_no_approval(self):
         done = self.cli("--plan", self.plan(self.make("work", "import app")))
         self.assertEqual(done["status"], "SUCCEEDED")
