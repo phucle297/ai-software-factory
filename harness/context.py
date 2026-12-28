@@ -5,6 +5,8 @@ from bisect import bisect_right
 from copy import deepcopy
 from math import ceil, floor
 
+from .security import tail
+
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
@@ -32,6 +34,21 @@ def _excerpt(entry):
     return excerpt if _size(excerpt) < _size(entry) else entry
 
 
+def _trimmed(failure, room=0):
+    """Largest version of a failure record whose output tails fit in room bytes."""
+    if not failure:
+        return failure
+    for limit in (8192, 4096, 2048, 1024, 512, 256, 0):
+        result = dict(failure, checks=[
+            {k: tail(v, limit) if k.endswith("_tail") else v for k, v in check.items()}
+            for check in failure.get("checks", [])])
+        if result != failure:
+            result["truncated"] = True
+        if _size(result) <= room:
+            break
+    return result
+
+
 class Context:
     def __init__(self, safety_margin=0.10, thresholds=(.50, .65, .75, .85)):
         if (type(safety_margin) not in (int, float) or not 0 <= safety_margin < 1
@@ -50,6 +67,8 @@ class Context:
         for key in ("memory", "history", "tool_outputs"):
             if key in sections:
                 required[key] = [item for item in sections[key] if _pinned(item)]
+        if "failure" in sections:
+            required["failure"] = _trimmed(sections["failure"])
         outputs = sections.get("tool_outputs")
         if outputs and not _pinned(outputs[-1]):
             required["tool_outputs"].append(_excerpt(outputs[-1]))
@@ -67,6 +86,11 @@ class Context:
         # Budget in serialized bytes, including list separators. Visit each entry once.
         room = floor(budget * self.thresholds[2]) * 3 - _size(required)
         outputs = sections.get("tool_outputs")
+        if "failure" in sections:
+            base = _size(required["failure"])
+            share = max(0, room // 2 if outputs else room)  # Leave space for the latest tool result.
+            required["failure"] = _trimmed(sections["failure"], base + share)
+            room -= _size(required["failure"]) - base
         if outputs and not _pinned(outputs[-1]):
             increase = _size(outputs[-1]) - _size(required["tool_outputs"][-1])
             if increase <= room:

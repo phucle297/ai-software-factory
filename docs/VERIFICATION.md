@@ -35,7 +35,9 @@ A task with `"risk":"high"` also needs successful gates named `security` and `re
 | `UNVERIFIED` | No gates ran, checks were interrupted or a stable snapshot was unavailable. |
 | `FAILED` | A critical check failed, could not execute or exceeded its bounds. |
 
-Only `VERIFIED` can satisfy the task. Inspect the run's `test_evidence` artifacts for missing gates, uncovered criteria and individual checks. For each attempted check, the verifier records the name, critical flag, coverage, UTC start time, elapsed milliseconds, exit code when available and SHA-256 hashes of the JSON argument array and both output streams. A status of `failed` with no exit code can include a bounded execution error. Raw stdout and stderr are discarded. Reproduce a failing command manually in an isolated environment when diagnostics are required.
+Only `VERIFIED` can satisfy the task. Inspect the run's `test_evidence` artifacts for missing gates, uncovered criteria and individual checks. For each attempted check, the verifier records the name, critical flag, coverage, UTC start time, elapsed milliseconds, exit code when available and SHA-256 hashes of the JSON argument array and both output streams. A status of `failed` with no exit code can include a bounded execution error. It also keeps a redacted tail of each stream, at most 8 KiB, in `stdout_tail` and `stderr_tail`. Recognized secrets become `[REDACTED]`. Output that cannot be redacted reliably is withheld and never stops the run. The rest of the stream is discarded.
+
+The next attempt receives the failed checks from the latest evidence in a separate `failure` context section marked `"untrusted": true`. The [context budget](CONTEXT_ENGINE.md) shortens the tails when necessary.
 
 ## Execution boundaries
 

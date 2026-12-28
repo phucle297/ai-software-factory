@@ -40,6 +40,34 @@ def check_secrets(value):
         raise ValueError("possible credential exposure")
 
 
+_KEY_BLOCK = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)|"
+    r"\A(?:(?!-----BEGIN ).)*?-----END [A-Z ]*PRIVATE KEY-----", re.S)
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_MASK = "[REDACTED]"
+
+
+def redact(text):
+    """Return text that check_secrets accepts. Never raise on a detected secret."""
+    text = _KEY_BLOCK.sub(_MASK, _ANSI.sub("", text))
+    for value in sorted((v for k, v in os.environ.items() if len(v) >= 8 and _CREDENTIAL.search(k)),
+                        key=len, reverse=True):
+        text = text.replace(value, _MASK)
+    text = _SECRET.sub(_MASK, text)
+    try:
+        check_secrets(text)
+        check_secrets([text])  # Its serialized form crosses the runtime boundary.
+    except ValueError:
+        return "[REDACTED: output withheld]"
+    return text
+
+
+def tail(text, limit):
+    """Keep the last limit bytes without splitting a character."""
+    data = text.encode("utf-8", "replace")
+    return data[len(data) - limit:].decode("utf-8", "ignore") if len(data) > limit else text
+
+
 def _path(value):
     if (not isinstance(value, str) or "\\" in value or "\0" in value
             or any(part in ("", ".", "..") for part in value.split("/"))):

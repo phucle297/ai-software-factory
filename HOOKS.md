@@ -6,7 +6,7 @@ The executable boundaries below apply to explicit harness runs. An interactive h
 | --- | --- | --- |
 | Context budget | Estimate the selected input, reserve output and margin, compact optional records and stop unsafe reconstruction | Provider tokenization and internal state may differ |
 | Loop detection | Bound worker steps and durable attempts per task | No semantic equivalence detector for repeated requests |
-| Secret handling | Check common patterns, credential paths, broker I/O and command responses. Restrict child environment and record digests for check output | Heuristics cannot identify all confidential data |
+| Secret handling | Check common patterns, credential paths, broker I/O and command responses. Restrict child environment and record digests and redacted tails for check output | Heuristics cannot identify all confidential data |
 | Destructive action | Deny ungranted tools, scope file operations and pause before overwrites or external extensions | Trusted host programs and gate commands run outside the broker |
 | Routing | Match required capabilities and tool grants. Negotiate runtime and model constraints | Health and metadata depend on the integration |
 | Scope drift | Constrain broker paths and compare project snapshots around verification | No continuous monitoring of unrelated processes |

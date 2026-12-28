@@ -9,6 +9,31 @@ import stat
 import time
 
 from .process import command, duration, run
+from .security import redact, tail
+
+TAIL = 8 << 10
+_RAW = 64 << 10
+
+
+class _Stream:
+    """Digest everything, keep only enough of the end to redact a readable tail."""
+
+    def __init__(self):
+        self.digest, self.raw, self.cut = hashlib.sha256(), b"", False
+
+    def update(self, data):
+        self.digest.update(data)
+        self.raw += data
+        if len(self.raw) > _RAW:
+            self.raw, self.cut = self.raw[-_RAW:], True
+
+    def text(self):
+        raw = self.raw
+        if self.cut:
+            # The cut can fall inside a secret that no longer matches. Drop that fragment.
+            line = raw.find(b"\n") + 1
+            raw = raw[line if 0 < line <= _RAW // 2 else _RAW // 2:]
+        return tail(redact(raw.decode("utf-8", "replace")), TAIL)
 
 
 def _raise(error):
@@ -79,7 +104,7 @@ class Verifier:
                 and bool(evidence.get("snapshot")) and evidence["snapshot"] == _snapshot(self.project))
 
     def _execute(self, gate, timeout, cancel):
-        digests = {key: hashlib.sha256() for key in ("stdout", "stderr")}
+        streams = {key: _Stream() for key in ("stdout", "stderr")}
         check = {
             "name": gate["name"], "covers": gate.get("covers", []),
             "critical": gate.get("critical", True),
@@ -92,13 +117,14 @@ class Verifier:
             if timeout <= 0:
                 raise ValueError("verification batch timed out")
             check["exit_code"] = run(gate["argv"], cwd=self.project, timeout=timeout,
-                                     cancel=cancel, consume=lambda key, data: digests[key].update(data))
+                                     cancel=cancel, consume=lambda key, data: streams[key].update(data))
         except ValueError as exc:
             check["reason"] = str(exc)
         check["elapsed_ms"] = round((time.monotonic() - start) * 1000)
         check["status"] = "passed" if check["exit_code"] == 0 else "failed"
-        for key, digest in digests.items():
-            check[key + "_sha256"] = digest.hexdigest()
+        for key, stream in streams.items():
+            check[key + "_sha256"] = stream.digest.hexdigest()
+            check[key + "_tail"] = stream.text()
         return check
 
     def verify(self, task, *, cancel=None):

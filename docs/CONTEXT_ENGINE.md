@@ -51,6 +51,11 @@ Entries in memory, history and tool outputs stay pinned if marked
 Put important state in those fields or the task contract. Free text alone
 cannot reliably identify a binding decision.
 
+A `failure` section carries the redacted gate output of the latest failed
+verification. Its check names and exit codes are mandatory. Under pressure the
+output tails shrink from the front, down to nothing if the budget requires it,
+and the section is marked `truncated: true`.
+
 Compaction protects the newest tool result. When a complete result is too
 large for the target, the request may contain its stored artifact id, name,
 `truncated: true` and up to 256 characters of JSON. Keep the full artifact in

@@ -14,7 +14,7 @@ from unittest.mock import patch
 from adapters.command import CommandRuntime
 from adapters.fake import FakeRuntime
 from harness.ports import ApprovalRequired
-from harness.security import Tools
+from harness.security import Tools, check_secrets
 from harness.verification import Verifier
 
 
@@ -255,7 +255,8 @@ class VerificationTests(ProjectTest):
         self.assertTrue(self.verifier.current(evidence))
         self.assertEqual(evidence["checks"][0]["stdout_sha256"],
                          hashlib.sha256(b"tested\n").hexdigest())
-        self.assertNotIn("tested", json.dumps(evidence))
+        # Bounded output is evidence too: a digest alone cannot explain a failure.
+        self.assertEqual(evidence["checks"][0]["stdout_tail"], "tested\n")
         target.chmod(0o700)
         self.assertFalse(self.verifier.current(evidence))
         target.write_text("changed")
@@ -264,6 +265,39 @@ class VerificationTests(ProjectTest):
         self.assertTrue(failed["critical"])
         self.assertNotEqual(failed["checks"][0]["exit_code"], 0)
         self.assertEqual(self.verify(gate("open('marker','w').close()"))["status"], "UNVERIFIED")
+
+    def test_failed_gate_records_redacted_bounded_output(self):
+        program = ("import sys;print('x' * 200000);print('boom: expected 3 got 4');"
+                   "sys.stderr.write('\\x1b[31mhint\\x1b[0m');sys.exit(3)")
+        check = self.verify(gate(program))["checks"][0]
+        self.assertEqual(check["exit_code"], 3)
+        self.assertTrue(check["stdout_tail"].endswith("boom: expected 3 got 4\n"))
+        self.assertEqual(check["stderr_tail"], "hint")
+        self.assertLessEqual(len(check["stdout_tail"].encode()), 8192)
+        wide = self.verify(gate("print('é🌊' * 9000);raise SystemExit(1)"))["checks"][0]
+        self.assertLessEqual(len(wide["stdout_tail"].encode()), 8192)
+
+    def test_secrets_in_gate_output_are_redacted_without_failing(self):
+        body = "MIIEsecretbody" * 20
+        leaks = ["AKIA" + "ABCDEFGHIJKLMNOP", "ghp_" + "a1" * 15, "sentinel-value"]
+        lines = ["useful context", *leaks, "-----BEGIN PRIVATE KEY-----", body,
+                 "-----END PRIVATE KEY-----", "password = 'hunter2-Zq9'", "still visible"]
+        with patch.dict(os.environ, {"EXAMPLE_API_KEY": "sentinel-value"}):
+            evidence = self.verify(gate(f"print({chr(10).join(lines)!r});raise SystemExit(1)"))
+            text = json.dumps(evidence)
+            check_secrets(evidence)
+        self.assertEqual(evidence["status"], "FAILED")
+        for leak in [*leaks, "MIIEsecret", "hunter2-Zq9"]:
+            self.assertNotIn(leak, text)
+        self.assertIn("useful context", text)
+        self.assertIn("still visible", text)
+        # A tail that starts inside a key must not expose the rest of its body.
+        program = ("print('-----BEGIN PRIVATE KEY-----')\n"
+                   "for _ in range(2000): print('QUJDsecretbody' * 5)\n"
+                   "print('-----END PRIVATE KEY-----');print('after');raise SystemExit(1)")
+        tail = self.verify(gate(program))["checks"][0]["stdout_tail"]
+        self.assertNotIn("QUJDsecret", tail)
+        self.assertIn("after", tail)
 
     def test_coverage_risk_and_optional_failures(self):
         check = gate("assert 1+1==2")

@@ -243,6 +243,33 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([e["task_id"] for e in self.events("verification")], ["a", "a", "b"])
         self.assertEqual([r["task_id"] for r in runtime.requests], ["a", "b", "b"])
 
+    def failing(self, program, **options):
+        return task(gates=[{"name": "unit", "argv": [sys.executable, "-I", "-c", program],
+                            "covers": ["a"]}], **options)
+
+    def test_retry_receives_latest_failure_as_untrusted_data(self):
+        program = "import os;print('assert 1 == 2');open('mark','w');raise SystemExit(7)"
+        runtime = FakeRuntime()
+        self.engine(runtime).run(self.state(self.failing(program, max_attempts=2)))
+        first, second = [r["context"]["sections"] for r in runtime.requests]
+        self.assertNotIn("failure", first)
+        failure = second["failure"]
+        self.assertIs(failure["untrusted"], True)
+        self.assertEqual(failure["checks"][0]["exit_code"], 7)
+        self.assertIn("assert 1 == 2", failure["checks"][0]["stdout_tail"])
+        self.assertNotIn("stdout_tail", json.dumps(second["artifacts"]))
+
+    def test_large_failure_fits_the_context_budget(self):
+        program = "import sys;print('q' * 9000 + 'LAST');sys.stderr.write('e' * 9000);sys.exit(1)"
+        self.model["context_window"] = 4000
+        runtime = FakeRuntime()
+        result = self.engine(runtime).run(self.state(self.failing(program, max_attempts=2)))
+        self.assertEqual(result["status"], "FAILED")
+        self.assertEqual(len(runtime.requests), 2)
+        context = runtime.requests[1]["context"]
+        self.assertLessEqual(context["input_tokens"], context["input_budget"])
+        self.assertTrue(context["sections"]["failure"]["checks"][0]["stdout_tail"].endswith("LAST\n"))
+
     def test_large_tools_many_events_compaction_and_checkpoint(self):
         class Streaming(FakeRuntime):
             def invoke(self, request, **kwargs):
