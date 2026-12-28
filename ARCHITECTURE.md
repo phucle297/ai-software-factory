@@ -27,13 +27,14 @@ operator -> scripts/factory.py -> Engine + graph + Lifecycle
 | Model and runtime | [Models](harness/models.py), [command](adapters/command.py) and [fake](adapters/fake.py) runtimes | Inject a router or model health probe and a map of runtime instances |
 | Context and knowledge | [Context](harness/context.py), [SQLite memory](harness/memory.py) | Inject context and memory strategies |
 | Persistence | [Atomic JSON state and JSONL trace](harness/storage.py), [versioned artifacts](harness/artifacts.py) | Replace storage and artifact registry behind their contracts |
+| Isolation and delivery | [Git worktree](harness/workspace.py), final diff and commit | Omit the workspace to run in place |
 | Permissions and acceptance | [Tool broker](harness/security.py), [local verification](harness/verification.py) | Replace providers, approval policy or verifier in trusted code |
 
 A custom composition root can use these ports directly. Configuration is deliberately limited to supported built-ins. Project input cannot load arbitrary Python modules as plugins.
 
 ## Sources of truth
 
-Run state schema 2 contains the original goal, resolved project, graph, agents, attempt counters, approvals, dead letters and artifacts. Trace events aid diagnosis. The JSON snapshot governs recovery. Project files and the SQLite memory store have independent lifetimes. They do not participate in one distributed transaction. A crash can leave a completed file operation with a pending ledger entry. Inspect it before continuing.
+Run state schema 3 contains the original goal, resolved project, worktree and final diff records, graph, agents, attempt counters, approvals, dead letters and artifacts. Trace events aid diagnosis. The JSON snapshot governs recovery. Project files and the SQLite memory store have independent lifetimes. They do not participate in one distributed transaction. A crash can leave a completed file operation with a pending ledger entry. Inspect it before continuing.
 
 Artifacts use schema 1 with a unique ID, kind, project, task, author, timestamp, status, content and optional provenance. References must belong to the run. Task specifications and acceptance criteria carry explicit lists. Architecture decisions, research findings, implementation plans, code changes, review findings and the final report carry summaries. Tool results retain the result separately from the prompt. Test evidence comes from the verifier. Checkpoint and handoff contracts preserve the objective, completed and remaining work, decisions, constraints, issues, artifact references and next action.
 

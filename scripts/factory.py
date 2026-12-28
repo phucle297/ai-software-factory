@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import sqlite3
 import sys
@@ -25,6 +26,8 @@ from harness.models import Models
 from harness.security import Tools, check_secrets
 from harness.storage import Store
 from harness.verification import Verifier
+from harness.process import command
+from harness.workspace import Workspace, base_commit, plan_worktree, repository
 
 
 CAPABILITIES = {
@@ -74,7 +77,7 @@ def settings(home, demo):
     return config
 
 
-def compose(store, home, state, config):
+def compose(store, home, state, config, workspace=None):
     runtimes = {}
     for name, spec in config["runtimes"].items():
         if not name.strip() or not isinstance(spec, dict):
@@ -83,12 +86,14 @@ def compose(store, home, state, config):
             runtimes[name] = FakeRuntime()
         else:
             runtimes[name] = CommandRuntime(**spec)
-    project = Path(state["project"])
+    project = workspace.root if workspace else Path(state["project"])
+    tools = Tools(project, isolated=workspace.ignores if workspace else None)
     policy = (ROOT / "PHILOSOPHY.md").read_text()
     return Engine(store, runtimes, Models(config["models"]), Context(**config.get("context", {})),
-                  Memory(home / "memory.sqlite3"), Artifacts(), Tools(project), Verifier(project),
+                  Memory(home / "memory.sqlite3"), Artifacts(), tools, Verifier(project),
                   list(definitions()), workers=state["workers"], system=policy,
-                  parallel_tokens=config.get("parallel_tokens"), parallel_cost=config.get("parallel_cost"))
+                  parallel_tokens=config.get("parallel_tokens"), parallel_cost=config.get("parallel_cost"),
+                  workspace=workspace)
 
 
 def decompose(goal, check):
@@ -119,19 +124,23 @@ def demo_plan():
 
 
 def intake(args, home):
+    setup = []
     if args.demo:
         goal, tasks = demo_plan()
     elif args.plan:
         plan = read_object(args.plan)
-        if set(plan) != {"goal", "tasks"}:
-            raise ValueError("plan requires exactly goal and tasks")
-        goal, tasks = plan["goal"], plan["tasks"]
+        if set(plan) - {"setup"} != {"goal", "tasks"}:
+            raise ValueError("plan requires goal and tasks, with optional setup")
+        goal, tasks, setup = plan["goal"], plan["tasks"], plan.get("setup", [])
+        if not isinstance(setup, list):
+            raise ValueError("setup must be a list of argument arrays")
+        setup = [command(argv) for argv in setup]
     else:
         goal = args.file.read_text(encoding="utf-8") if args.file else args.goal
         tasks = decompose(goal, args.check)
     if not isinstance(goal, str) or not goal.strip() or not isinstance(tasks, list) or not tasks:
         raise ValueError("a goal and nonempty task list are required")
-    check_secrets([goal, tasks])
+    check_secrets([goal, tasks, setup])
     for task in tasks:
         if not isinstance(task, dict):
             raise ValueError("expected task objects")
@@ -142,11 +151,16 @@ def intake(args, home):
             raise ValueError("provide --check JSON_ARGV or specify gates for each task in --plan")
     config = settings(home, args.demo)
     project = (args.project or Path.cwd()).resolve()
+    base = None
     if not args.demo:
         if not project.is_dir():
             raise ValueError("project must be an existing directory")
         if project.is_relative_to(home) or home.is_relative_to(project):
             raise ValueError("keep the project and harness home in separate directories")
+        if repository(project):
+            base = base_commit(project)
+        elif setup:
+            raise ValueError("setup needs a git project")
     runs = home / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     prefix = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-")
@@ -155,7 +169,9 @@ def intake(args, home):
         project = run / "work"
         project.mkdir()
     state = new_state(run.name, str(project), goal, tasks)
-    state.update(workers=args.workers or 1, demo=args.demo)
+    state.update(workers=args.workers or 1, demo=args.demo, setup=setup)
+    if base:
+        state["worktree"] = plan_worktree(home, run.name, base)
     return run, state, config
 
 
@@ -171,7 +187,17 @@ def describe(state):
             pending.append({"task": task["id"], "reason": task.get("reason"),
                             "approval_id": approval["id"] if approval else None,
                             "tool": approval["call"]["name"] if approval else None})
+    final, delivery = state.get("final"), None
+    if final and not final["approved"]:
+        pending.append(dict({key: final[key] for key in ("diff", "diff_sha256", "files",
+                                                          "dependency_changes", "deletions")},
+                            task=None, reason="approve the final diff", approval_id=final["id"], tool=None))
+    elif final and final.get("commit"):
+        branch = state["worktree"]["branch"]
+        delivery = {"branch": branch, "commit": final["commit"], "worktree": state["worktree"]["path"],
+                    "merge_command": shlex.join(["git", "-C", state["project"], "merge", branch])}
     return {"id": state["id"], "status": state["status"], "report": state.get("report"),
+            "blocked": state.get("blocked"), "delivery": delivery,
             "pending": pending, "usage": usage, "dead_letters": state.get("dead_letters", [])}
 
 
@@ -246,12 +272,25 @@ def main(argv):
         if state["status"] not in ("SUCCEEDED", "FAILED"):
             if args.resume:
                 config = settings(home, state["demo"])
-            engine = compose(store, home, state, config)
             if not args.resume:
                 store.save(state)
+            workspace = None
+            if state["worktree"]:
+                workspace = Workspace(state, run)
+                try:
+                    workspace.prepare(lambda: store.save(state), cancel)
+                except ValueError:
+                    if cancel.is_set():
+                        return 130
+                    raise
+            engine = compose(store, home, state, config, workspace)
             state = engine.run(state, answer=args.answer, approve=args.approve, cancel=cancel,
                                task_id=args.task_id)
-        print(json.dumps(describe(state), indent=2))
+        result = describe(state)
+        print(json.dumps(result, indent=2))
+        if result["delivery"]:
+            print(f"Committed to {result['delivery']['branch']}. To merge it yourself, run:\n"
+                  f"  {result['delivery']['merge_command']}", file=sys.stderr)
         return {"SUCCEEDED": 0, "BLOCKED": 2, "CANCELLED": 130}.get(state["status"], 1)
 
 

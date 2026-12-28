@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 
+from .graph import check_schema
+
 
 class Store:
     def __init__(self, run: Path):
@@ -52,8 +54,7 @@ class Store:
 
     def load(self) -> dict:
         state = json.loads((self.run / "state.json").read_text(encoding="utf-8"))
-        if not isinstance(state, dict) or state.get("schema_version") != 2:
-            raise ValueError("unsupported run schema, expected schema_version 2")
+        check_schema(state)
         if state.get("id") != self.run.name:
             raise ValueError("run identity mismatch")
         return state

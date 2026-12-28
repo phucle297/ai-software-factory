@@ -27,9 +27,15 @@ For smaller reads, supply an optional nonnegative integer `offset` and positive 
 
 Protected names include source control metadata, common credential directories, private keys and environment files. Sanitized `.env.example`, `.env.sample` and `.env.template` files still undergo content checks. The broker and bundled command adapter reject recognized credential assignments, common access token formats, private key markers and known credential values of at least eight characters from the parent environment. Detection is heuristic. It may miss novel formats, encoded values or secrets split across events. Child processes and custom providers can bypass these checks. Gate evidence contains stream hashes and a redacted tail of at most 8 KiB per stream. A retry receives that tail as untrusted data. Project code controls this text, so a worker can still be influenced by it.
 
+## Git worktrees
+
+In a git project, tools, runtimes and gates use a worktree owned by the run. Writes inside the task scope proceed without an approval per file. External extensions still require one. Writes to ignored paths are refused because they would not be delivered. The combined diff blocks once for approval, bound to its SHA-256. Delivery is refused if a file changed outside every task's scope. The harness calls git with hooks and file system monitors disabled.
+
+**A worktree is not a sandbox.** It separates changes for review. It does not limit what a process can read, write or contact.
+
 ## Approval workflow
 
-1. A replacement, recognized dependency manifest write or extension call raises `ApprovalRequired` before its side effect. The engine persists the pending request and returns a blocked task.
+1. An extension call or, outside a git worktree, a replacement or recognized dependency manifest write raises `ApprovalRequired` before its side effect. The engine persists the pending request and returns a blocked task.
 2. Inspect the task's `approval.call` in the run's `state.json`, the current file or external target and the requested effect. Check for concurrent changes. Approval binds the operation and arguments. It does not freeze the target's contents.
 3. To authorize that request, run `scripts/run.sh --resume "$run" --approve "$id"` with the exact pending ID. Leave it blocked if the effect is unsafe. An answer, a worker message or a previous approval cannot authorize another call.
 4. The engine records consumption before execution. Check for partial effects after interruption. See [recovery](docs/RECOVERY.md).

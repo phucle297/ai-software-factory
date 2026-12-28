@@ -83,6 +83,17 @@ For implementation, give each task explicit permissions and acceptance checks. S
 ./scripts/run.sh --resume /path/to/run
 ```
 
+### Git projects
+
+A run on a git project works in its own worktree at `FACTORY_HOME/worktrees/<run-id>`, on branch `aisf/<run-id>` created from `HEAD`. Pass the repository root as the project. A checkout with uncommitted or untracked files is refused, because the worktree would not contain them. Your checkout is never modified. The run does add its branch, worktree registration and objects to the repository's `.git` directory.
+
+- `setup` is an optional top-level list of argument arrays in the plan, for example `"setup": [["/usr/bin/npm", "ci"]]`. It runs once in the new worktree. A setup command that fails or changes unignored files stops the run before any task starts.
+- Writes inside a task's `paths` need no approval per file. `protected_paths` lists files a task must not change, such as tests and gate scripts. A change there fails the attempt.
+- When every gate passes, the run blocks once. The report lists the changed files, dependency manifest changes and deletions, and the path of `final.diff`. Review it and use `--resume RUN --approve ID`. The approval covers exactly that diff. If the worktree changes first, the gates run again and a new approval is required.
+- After approval the harness commits to the run branch and prints a merge command. It never merges or pushes. Remove a finished worktree with `git worktree remove PATH`.
+
+Projects without git run in place and require approval for each overwrite.
+
 **Trust boundary.** Plans contain executable gate commands. Review them, the runtime and the project before running. The broker restricts worker tool calls. Host commands can access the operating system directly. Use separate OS isolation for untrusted code. Never put credentials in plans, arguments, memory or artifacts. See [SECURITY.md](SECURITY.md).
 
 ## Control and inspect a run
@@ -97,13 +108,13 @@ For implementation, give each task explicit permissions and acceptance checks. S
 
 From the target directory, run `bash /absolute/path/to/checkout/install.sh`. This refreshes the shipped files in the shared home, appends a single pointer to `AGENTS.md` and leaves other project guidance intact. No agent, credentials, executable on PATH or background hooks are installed. Use the same `FACTORY_HOME` for installation and invocation. Run the installed `scripts/run.sh` directly. Removing the pointer opts out future interactive sessions. Explicit invocations and existing runs remain independent.
 
-Back up customized bundled files before upgrading. Prefer a separate home for evaluation. The installer preserves run data and user configuration. The old tool selector and its configuration are no longer used. Configure `harness.json` explicitly. Schema 2 runs require stable task identities, permission scopes and evidence. Earlier run formats are historical records only. Finish outstanding work under its original controls or review it manually. Never reset attempts or infer approval by converting an older record. See the [migration rationale](ARCHITECTURE.md).
+Back up customized bundled files before upgrading. Prefer a separate home for evaluation. The installer preserves run data and user configuration. The old tool selector and its configuration are no longer used. Configure `harness.json` explicitly. Schema 3 adds worktree and delivery records. Older runs are rejected and never converted. Finish outstanding work under its original controls or review it manually. Never reset attempts or infer approval by converting an older record. See the [migration rationale](ARCHITECTURE.md).
 
 ## Coverage and limits
 
 | Status | Scope |
 | --- | --- |
-| Implemented | Local locked execution, task graphs, bounded workers, command and deterministic adapters, scoped file tools, explicit approvals, structured memory, artifact handoffs, context budgets, model routing, independent subprocess checks and JSON reports |
+| Implemented | Local locked execution, task graphs, bounded workers, command and deterministic adapters, scoped file tools, isolated git worktrees, explicit approvals, structured memory, artifact handoffs, context budgets, model routing, independent subprocess checks and JSON reports |
 | Partial | Token and price estimates, lexical memory retrieval, explicit checklist decomposition, process-group cancellation and local crash recovery. Effectful operations may require reconciliation. |
 | Future integration points | Remote runtimes, provider discovery, native tokenizers, distributed stores and host-specific sandboxing. No services are bundled. |
 | Unsupported | Automatic conversion of legacy sessions, guaranteed exactly-once external effects, unsupervised production access, native interactive interception or autonomous proof of arbitrary semantic criteria |

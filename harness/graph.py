@@ -6,10 +6,11 @@ from pathlib import Path, PurePosixPath
 from re import fullmatch
 
 
+SCHEMA = 3
 DEFAULTS = {
     "requires": ["implement"], "depends": [], "priority": 0, "parent": None,
     "resources": [], "parallel": False, "max_attempts": 5, "timeout": 600,
-    "risk": "normal", "tools": [], "paths": [], "gates": [], "max_steps": 24,
+    "risk": "normal", "tools": [], "paths": [], "protected_paths": [], "gates": [], "max_steps": 24,
     "constraints": [], "decisions": [], "issues": [], "project_context": [],
 }
 OPTIONAL = {"model", "runtime", "features", "complexity", "quality", "max_latency_ms",
@@ -35,12 +36,12 @@ def validate_task(task):
     if not identifier(task.get("id")) or not nonempty(task.get("objective")):
         raise ValueError("task requires an id and objective")
     for key in ("acceptance", "requires", "depends", "resources", "tools", "paths",
-                "constraints", "decisions", "issues", "project_context"):
+                "protected_paths", "constraints", "decisions", "issues", "project_context"):
         if not names(task.get(key)):
             raise ValueError(f"invalid task {key}")
     if not task["requires"] or not task["acceptance"]:
         raise ValueError("requires and acceptance cannot be empty")
-    for key in ("resources", "paths"):
+    for key in ("resources", "paths", "protected_paths"):
         for path in map(PurePosixPath, task[key]):
             if path.is_absolute() or ".." in path.parts or "\\" in str(path):
                 raise ValueError(f"{key} must be project-relative")
@@ -149,12 +150,20 @@ def delegate(state, parent, tasks):
     return children
 
 
+def check_schema(state):
+    """Older runs lack worktree and approval records, so they are never converted."""
+    version = state.get("schema_version") if isinstance(state, dict) else None
+    if version != SCHEMA:
+        raise ValueError(f"this run uses schema {version}, but this version requires schema {SCHEMA}. "
+                         "Finish it with the version that created it or start a new run")
+
+
 def new_state(run_id, project, goal, tasks):
     if not identifier(run_id) or not nonempty(goal) or not Path(project).is_dir():
         raise ValueError("expected a run id, existing project directory and goal")
-    state = {"schema_version": 2, "id": run_id, "project": str(Path(project).resolve()),
+    state = {"schema_version": SCHEMA, "id": run_id, "project": str(Path(project).resolve()),
              "goal": goal, "status": "PENDING", "tasks": {}, "agents": {}, "artifacts": [],
-             "dead_letters": [], "approvals": [], "report": {}}
+             "dead_letters": [], "approvals": [], "report": {}, "worktree": None, "setup": []}
     delegate(state, None, tasks)
     return state
 
@@ -165,12 +174,13 @@ def compatible(task, chosen):
     for item in [task, *chosen]:
         if not item["parallel"] or not item["resources"] or item["risk"] not in ("normal", "low"):
             return False
-    for item in chosen:
-        for a in map(PurePosixPath, task["resources"] + task["paths"]):
-            for b in map(PurePosixPath, item["resources"] + item["paths"]):
-                if a.is_relative_to(b) or b.is_relative_to(a):
-                    return False
-    return True
+    return not any(overlaps(task, item) for item in chosen)
+
+
+def overlaps(task, other):
+    return any(a.is_relative_to(b) or b.is_relative_to(a)
+               for a in map(PurePosixPath, task["resources"] + task["paths"])
+               for b in map(PurePosixPath, other["resources"] + other["paths"]))
 
 
 def schedule(ready, workers):

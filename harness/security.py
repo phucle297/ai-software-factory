@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import unicodedata
 
 from .ports import ApprovalRequired
 
@@ -68,6 +69,15 @@ def tail(text, limit):
     return data[len(data) - limit:].decode("utf-8", "ignore") if len(data) > limit else text
 
 
+def printable(path):
+    """Show any filename as valid UTF-8 text."""
+    return os.fsencode(path).decode("utf-8", "backslashreplace")
+
+
+def is_manifest(path):
+    return bool(_MANIFEST.fullmatch(Path(path).name))
+
+
 def _path(value):
     if (not isinstance(value, str) or "\\" in value or "\0" in value
             or any(part in ("", ".", "..") for part in value.split("/"))):
@@ -76,6 +86,22 @@ def _path(value):
     for part in path.parts:
         if _PRIVATE.fullmatch(part) and part not in (".env.example", ".env.sample", ".env.template"):
             raise ValueError("protected path")
+    return path
+
+
+def _fold(path):
+    # Protection must hold on file systems that ignore case or Unicode form.
+    return Path(unicodedata.normalize("NFC", str(path)).casefold())
+
+
+def check_scope(task, value, *, write=False):
+    """Return the path if this task may use it. "." grants the whole project."""
+    path = _path(value)
+    roots = task.get("paths")
+    if not isinstance(roots, list) or not any(p == "." or path.is_relative_to(_path(p)) for p in roots):
+        raise ValueError("file outside task scope")
+    if write and any(_fold(path).is_relative_to(_fold(Path(p))) for p in task.get("protected_paths", [])):
+        raise ValueError(f"change to protected path {printable(path)}")
     return path
 
 
@@ -126,7 +152,9 @@ def _write(fd, target, data, approved):
 
 
 class Tools:
-    def __init__(self, project: Path, *, policy=None, extensions=None):
+    def __init__(self, project: Path, *, policy=None, extensions=None, isolated=None):
+        """isolated(path) -> bool marks a private worktree and reports paths git would not deliver."""
+        self.isolated = isolated
         self.project = project.resolve(strict=True)
         self.policy = policy
         self.extensions = dict(extensions or {})
@@ -167,17 +195,16 @@ class Tools:
                 raise ValueError("invalid read arguments")
         elif set(args) != {"path", "content"} or not isinstance(args["content"], str):
             raise ValueError("invalid write arguments")
-        path = _path(args["path"])
-        roots = task.get("paths")
-        if not isinstance(roots, list) or not any(path.is_relative_to(_path(p)) for p in roots):
-            raise ValueError("file outside task scope")
+        path = check_scope(task, args["path"], write=name == "write")
+        if name == "write" and self.isolated and self.isolated(path):
+            raise ValueError("path is ignored by git and would not be delivered")
         try:
             with _parent(self.project, path) as fd:
                 if name == "write":
                     data = args["content"].encode()
                     if len(data) > _LIMIT:
                         raise ValueError("write limit exceeded")
-                    return _write(fd, path.name, data, approved)
+                    return _write(fd, path.name, data, approved or self.isolated is not None)
                 flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
                 with os.fdopen(os.open(path.name, flags, dir_fd=fd), "rb") as f:
                     _regular(os.fstat(f.fileno()))

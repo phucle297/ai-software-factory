@@ -243,6 +243,13 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([e["task_id"] for e in self.events("verification")], ["a", "a", "b"])
         self.assertEqual([r["task_id"] for r in runtime.requests], ["a", "b", "b"])
 
+    def test_blocked_task_does_not_stop_independent_tasks(self):
+        runtime = FakeRuntime([reply("blocked")])
+        result = self.engine(runtime).run(self.state(task(), task("b"), task("c", depends=["a"])))
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertEqual({k: t["status"] for k, t in result["tasks"].items()},
+                         {"a": "BLOCKED", "b": "SUCCEEDED", "c": "PENDING"})
+
     def failing(self, program, **options):
         return task(gates=[{"name": "unit", "argv": [sys.executable, "-I", "-c", program],
                             "covers": ["a"]}], **options)

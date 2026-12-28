@@ -4,7 +4,7 @@ The CLI accepts a goal, a file with optional unchecked Markdown items, or a trus
 
 ## Plan
 
-Each plan contains a `goal` and a nonempty `tasks` array. This example checks two independent files and joins their results. Run it with `--plan plan.json --workers 2` in a project containing the named files and a configured runtime.
+Each plan contains a `goal` and a nonempty `tasks` array. Git projects also accept `setup`, a list of argument arrays run once in the [worktree](../README.md#git-projects). This example checks two independent files and joins their results. Run it with `--plan plan.json --workers 2` in a project containing the named files and a configured runtime.
 
 ```json
 {
@@ -33,7 +33,8 @@ Each task requires a unique `id` and an `objective`. IDs use 1 to 128 ASCII lett
 
 | Field | Meaning and default |
 | --- | --- |
-| `requires`, `tools`, `paths` | Required capabilities default to `["implement"]`. Tools and project-relative file scopes default to empty. A trusted role must support all requested capabilities and tools. |
+| `requires`, `tools`, `paths` | Required capabilities default to `["implement"]`. Tools and project-relative file scopes default to empty. Use `"."` in `paths` to grant the whole project. A trusted role must support all requested capabilities and tools. |
+| `protected_paths` | Project-relative files or directories this task must not change, even inside `paths`. A change fails the attempt. Comparison ignores case. |
 | `parent`, `depends`, `priority` | Optional ownership link, list of successful prerequisites and integer priority. Parentage alone creates no execution order. Higher priority runs first, then plan order. |
 | `acceptance`, `risk`, `gates` | Criteria default to the objective. Risk is `low`, `normal` (default) or `high`. A high-risk task runs exclusively. |
 | `parallel`, `resources` | Operator opt-in for work worth overlapping. Give every participating task explicit, disjoint project-relative resources. |
@@ -50,7 +51,7 @@ The default is one worker. A ready task can share a batch only when every partic
 
 Optional top-level configuration limits `parallel_tokens` (positive integer) and `parallel_cost` (positive number) apply to the aggregate projected input plus reserved output of concurrent calls. Unknown costs serialize work when a cost limit is configured. Deferred tasks remain ready. A single invocation can run alone above a parallel limit. Its own task limits still apply. These estimates guide scheduling and cannot cap an external bill. Prices and reported usage must be trusted. Runtime errors and process crashes can leave actual charges unknown.
 
-A custom scheduler receives ready task objects and a worker count, and returns a nonempty subset of the same objects. The engine rechecks membership, count and resource conflicts. Only runtime calls run in worker threads. The coordinator consumes results in batch order and serializes broker actions, checks and state changes. Independent work may finish after another branch fails. A block pauses further batches. A terminal dependency failure blocks downstream tasks and retires their workers.
+A custom scheduler receives ready task objects and a worker count, and returns a nonempty subset of the same objects. The engine rechecks membership, count and resource conflicts. Only runtime calls run in worker threads. The coordinator consumes results in batch order and serializes broker actions, checks and state changes. Independent work may finish after another branch fails. A blocked task holds its dependents and tasks whose `paths` or `resources` overlap its own. Other ready tasks continue, and the run reports the block when nothing else can proceed. A terminal dependency failure blocks downstream tasks and retires their workers.
 
 ## Delegation
 
