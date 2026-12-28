@@ -24,7 +24,7 @@ print(json.dumps(replies[step] if step < len(replies) else done))
 """
 
 
-def tool(name, **args):
+def tool(name, /, **args):
     return {"status": "tool", "summary": name, "output": {"name": name, "args": args}}
 
 

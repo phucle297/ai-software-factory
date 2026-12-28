@@ -1,17 +1,25 @@
 """Project-relative file tools and the approval boundary for trusted extensions."""
 
 import contextlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import stat
+import sys
 import unicodedata
 
-from .ports import ApprovalRequired
+from .ports import ApprovalRequired, ToolError
+from .process import run
 
 _LIMIT = 1 << 20
+LIST_FILES = 1000
+GREP_MATCHES = 200
+GREP_BYTES = 32 << 20
+GREP_SECONDS = 10
+RESULT_BYTES = 32 << 10
 _CREDENTIAL = re.compile(r"token|secret|password|passwd|api[_-]?key|private_key|credential", re.I)
 _SECRET = re.compile(
     r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|"
@@ -39,6 +47,14 @@ def check_secrets(value):
     if (_SECRET.search(text.replace(r'\"', '"')) or any(
             len(v) >= 8 and _CREDENTIAL.search(k) and v in text for k, v in os.environ.items())):
         raise ValueError("possible credential exposure")
+
+
+def has_secrets(value):
+    try:
+        check_secrets(value)
+    except ValueError:
+        return True
+    return False
 
 
 _KEY_BLOCK = re.compile(
@@ -155,15 +171,85 @@ def _write(fd, target, data, approved):
     return {"bytes": len(data)}
 
 
+def _read(project, path):
+    """Read one regular file without following links at any level."""
+    try:
+        with _parent(project, path) as fd:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(path.name, flags, dir_fd=fd), "rb") as f:
+                _regular(os.fstat(f.fileno()))
+                data = f.read(_LIMIT + 1)
+        if len(data) > _LIMIT:
+            raise ToolError("read limit exceeded")
+        return data.decode()
+    except (OSError, UnicodeError):
+        raise ToolError("file access failed") from None
+
+
+def _whole(args, key, default, low, high=1 << 62):
+    value = args.get(key, default)
+    if type(value) is not int or not low <= value <= high:
+        raise ToolError(f"invalid {key}")
+    return value
+
+
+def _walk_files(project, root):
+    """Regular files below a scope root. Used without git, so gitignore does not apply."""
+    try:
+        if root == Path("."):
+            yield from _walk_open(root, os.fwalk(project))
+        else:
+            with _parent(project, root) as fd:
+                info = os.stat(root.name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    yield from _walk_open(root, os.fwalk(root.name, dir_fd=fd))
+                else:
+                    yield str(root)
+    except OSError:
+        return
+
+
+def _walk_open(root, walk):
+    base = None
+    for folder, dirs, files, _ in walk:
+        base = folder if base is None else base
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "__pycache__"))
+        for name in sorted(files):
+            yield str(root / os.path.relpath(os.path.join(folder, name), base))
+
+
+# Runs in a child process because a backtracking pattern can only be stopped by killing it.
+_SEARCH = """import json,re,sys
+query = json.loads(sys.stdin.readline())
+try:
+    find = re.compile(re.escape(query['pattern']) if query['literal'] else query['pattern']).search
+except (re.error, OverflowError, RecursionError) as error:
+    print(json.dumps({'error': str(error)}))
+    sys.exit()
+left = query['limit']
+for record in sys.stdin:
+    index, text = json.loads(record)
+    for number, line in enumerate(text.split(chr(10)), 1):
+        if find(line):
+            print(json.dumps([index, number, line[:300]]))
+            left -= 1
+            if not left:
+                sys.exit()
+"""
+
+
 class Tools:
-    def __init__(self, project: Path, *, policy=None, extensions=None, isolated=None):
-        """isolated(path) -> bool marks a private worktree and reports paths git would not deliver."""
-        self.isolated = isolated
+    def __init__(self, project: Path, *, policy=None, extensions=None, isolated=None, git=None, check=None):
+        """isolated(path) -> bool marks a private worktree and reports paths git would not deliver.
+        git lists files that are not ignored. check(task, name) runs one of the task's own gates."""
+        self.isolated, self.git, self.check = isolated, git, check
         self.project = project.resolve(strict=True)
         self.policy = policy
         self.extensions = dict(extensions or {})
-        if {"read", "write"} & self.extensions.keys():
-            raise ValueError("cannot override file tools")
+        self.builtin = {"read": self._read, "write": self._write, "edit": self._edit,
+                        "list": self._list, "grep": self._grep, "check": self._check}
+        if self.builtin.keys() & self.extensions.keys():
+            raise ValueError("cannot override built-in tools")
 
     def execute(self, task, role, call, *, approved=False):
         if (not isinstance(call, dict) or set(call) != {"name", "args"}
@@ -175,7 +261,7 @@ class Tools:
                    for source in (task, role)):
             raise ValueError("tool permission denied")
         check_secrets(call)
-        if name not in ("read", "write") and name not in self.extensions:
+        if name not in self.builtin and name not in self.extensions:
             raise ValueError("unknown tool")
         if self.policy is not None:
             reason = self.policy(task, role, call)
@@ -190,33 +276,158 @@ class Tools:
             result = self.extensions[name](args)
             check_secrets(result)
             return result
+        allowed, required = _ARGUMENTS[name]
+        if not required <= args.keys() <= allowed:
+            raise ToolError(f"invalid {name} arguments")
+        return self.builtin[name](task, args, approved)
 
-        if name == "read":
-            offset, limit = args.get("offset", 0), args.get("limit", _LIMIT)
-            if ("path" not in args or args.keys() - {"path", "offset", "limit"}
-                    or type(offset) is not int or offset < 0
-                    or type(limit) is not int or limit <= 0):
-                raise ValueError("invalid read arguments")
-        elif set(args) != {"path", "content"} or not isinstance(args["content"], str):
-            raise ValueError("invalid write arguments")
-        path = check_scope(task, args["path"], write=name == "write")
-        if name == "write" and self.isolated and self.isolated(path):
-            raise ValueError("path is ignored by git and would not be delivered")
+    def _read(self, task, args, approved):
         try:
+            offset, limit = _whole(args, "offset", 0, 0), _whole(args, "limit", _LIMIT, 1)
+        except ToolError:
+            raise ToolError("invalid read arguments") from None
+        text = self._text(check_scope(task, args["path"]))
+        return {"content": text[offset:offset + limit]}
+
+    def _text(self, path):
+        text = _read(self.project, path)
+        try:
+            check_secrets(text)
+        except ValueError as error:
+            raise ToolError(f"{error} in {path}") from None
+        return text
+
+    def _write(self, task, args, approved):
+        if not isinstance(args["content"], str):
+            raise ToolError("invalid write arguments")
+        return self._save(self._target(task, args), args["content"], approved)
+
+    def _target(self, task, args):
+        path = check_scope(task, args["path"], write=True)
+        if self.isolated and self.isolated(path):
+            raise ToolError("path is ignored by git and would not be delivered")
+        return path
+
+    def _save(self, path, content, approved):
+        try:
+            data = content.encode()
+            if len(data) > _LIMIT:
+                raise ToolError("write limit exceeded")
             with _parent(self.project, path) as fd:
-                if name == "write":
-                    data = args["content"].encode()
-                    if len(data) > _LIMIT:
-                        raise ValueError("write limit exceeded")
-                    return _write(fd, path.name, data, approved or self.isolated is not None)
-                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                with os.fdopen(os.open(path.name, flags, dir_fd=fd), "rb") as f:
-                    _regular(os.fstat(f.fileno()))
-                    data = f.read(_LIMIT + 1)
-                    if len(data) > _LIMIT:
-                        raise ValueError("read limit exceeded")
-                    text = data.decode()
-                    check_secrets(text)
-                    return {"content": text[offset:offset + limit]}
+                return _write(fd, path.name, data, approved or self.isolated is not None)
         except (OSError, UnicodeError):
-            raise ValueError("file access failed") from None
+            raise ToolError("file access failed") from None
+
+    def _edit(self, task, args, approved):
+        old, new = args["old"], args["new"]
+        if not isinstance(old, str) or not isinstance(new, str) or not old or old == new:
+            raise ToolError("invalid edit arguments")
+        path = self._target(task, args)
+        text = self._text(path)
+        first = text.find(old)
+        if first < 0:
+            raise ToolError("edit text not found")
+        if text.find(old, first + 1) >= 0:
+            raise ToolError("edit text is not unique, include more surrounding text")
+        content = text[:first] + new + text[first + len(old):]
+        check_secrets(content)
+        return dict(self._save(path, content, approved), replaced=1)
+
+    def _files(self, task, args):
+        """Yield readable, unprotected files of the requested scope in a stable order."""
+        if args.get("path") == "." and "." in task.get("paths", []):
+            roots = [Path(".")]
+        elif "path" in args:
+            roots = [check_scope(task, args["path"])]
+        else:
+            roots = [Path(".") if p == "." else _path(p) for p in task.get("paths", [])]
+        if not roots:
+            return
+        if self.git:
+            names = sorted(set(self.git.names("--literal-pathspecs", "ls-files", "-z", "--cached", "--others",
+                                              "--exclude-standard", "--", *map(str, roots))))
+        else:
+            names = (name for root in roots for name in _walk_files(self.project, root))
+        seen = set()
+        for name in names:
+            try:
+                path = _path(name)
+                if path in seen or printable(name) != name:
+                    continue
+                with _parent(self.project, path) as fd:
+                    _regular(os.stat(path.name, dir_fd=fd, follow_symlinks=False))
+            except (OSError, ValueError):
+                continue  # Links, special files, deleted entries and private names stay hidden.
+            seen.add(path)
+            yield path
+
+    def _list(self, task, args, approved):
+        limit, offset = _whole(args, "limit", LIST_FILES, 1, LIST_FILES), _whole(args, "offset", 0, 0)
+        files, size = [], 0
+        for path in islice(self._files(task, args), offset, None):
+            size += len(str(path))
+            if len(files) >= limit or size > RESULT_BYTES:
+                return {"files": files, "truncated": True}
+            files.append(str(path))
+        return {"files": files, "truncated": False}
+
+    def _grep(self, task, args, approved):
+        pattern, literal = args["pattern"], args.get("literal", False)
+        limit = _whole(args, "limit", GREP_MATCHES, 1, GREP_MATCHES)
+        if not isinstance(pattern, str) or not 0 < len(pattern) <= 1000 or type(literal) is not bool:
+            raise ToolError("invalid grep arguments")
+        texts, size, skipped, truncated = {}, 0, 0, False
+        for path in self._files(task, args):
+            try:
+                text = _read(self.project, path)
+            except ToolError:  # Binary or too large.
+                skipped += 1
+                continue
+            size += len(text)
+            if size > GREP_BYTES:
+                truncated = True
+                break
+            texts[str(path)] = text
+        names, output = list(texts), bytearray()
+        payload = [json.dumps({"pattern": pattern, "literal": literal, "limit": limit + 1})]
+        payload += [json.dumps([i, texts[name]]) for i, name in enumerate(names)]
+        try:
+            code = run([sys.executable, "-I", "-c", _SEARCH], cwd=self.project, timeout=GREP_SECONDS,
+                       cancel=None, consume=lambda key, data: key == "stdout" and output.extend(data),
+                       payload="\n".join(payload).encode())
+        except ValueError as error:
+            raise ToolError(f"search failed, simplify the pattern: {error}") from None
+        if code:
+            raise ToolError("search failed, simplify the pattern")
+        rows = [json.loads(row) for row in output.splitlines()]
+        if rows and isinstance(rows[0], dict):
+            raise ToolError(f"invalid pattern: {rows[0]['error']}")
+        matches, size, unsafe = [], 0, {}
+        for index, number, line in rows:
+            name = names[index]
+            if name not in unsafe:
+                unsafe[name] = has_secrets(texts[name])
+                skipped += unsafe[name]
+            if unsafe[name]:
+                continue
+            size += len(name) + len(line)
+            if len(matches) >= limit or size > RESULT_BYTES:
+                truncated = True
+                break
+            matches.append({"path": name, "line": number, "text": line})
+        return {"matches": matches, "truncated": truncated or len(rows) > limit, "skipped": skipped}
+
+    def _check(self, task, args, approved):
+        if self.check is None:
+            raise ValueError("unknown tool")
+        if not isinstance(args["name"], str):
+            raise ToolError("invalid check arguments")
+        return self.check(task, args["name"])
+
+
+# Tool name to allowed and required argument names.
+_ARGUMENTS = {
+    "read": ({"path", "offset", "limit"}, {"path"}), "write": ({"path", "content"},) * 2,
+    "edit": ({"path", "old", "new"},) * 2, "list": ({"path", "offset", "limit"}, set()),
+    "grep": ({"pattern", "literal", "path", "limit"}, {"pattern"}), "check": ({"name"},) * 2,
+}

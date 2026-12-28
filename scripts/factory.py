@@ -2,6 +2,7 @@
 """CLI composition root. Only this layer chooses concrete adapters."""
 import argparse
 from datetime import datetime, timezone
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -35,13 +36,15 @@ CAPABILITIES = {
     "swe": ["implement"], "qa": ["test"], "reviewer": ["review"],
     "devops": ["operations"], "orchestrator": ["coordinate"],
 }
+# Only the implementer can change files. A check runs the task's own gates.
+EXTRA_TOOLS = {"swe": ["write", "edit", "check"], "qa": ["check"]}
 
 
 def definitions():
     for name, capabilities in CAPABILITIES.items():
         yield {"id": name, "capabilities": capabilities,
                "instructions": (ROOT / "agents" / f"{name}.md").read_text(),
-               "tools": ["read", "write"] if name == "swe" else ["read"]}
+               "tools": ["read", "list", "grep", *EXTRA_TOOLS.get(name, [])]}
 
 
 def _unique_fields(pairs):
@@ -77,7 +80,7 @@ def settings(home, demo):
     return config
 
 
-def compose(store, home, state, config, workspace=None):
+def compose(store, home, state, config, workspace=None, cancel=None):
     runtimes = {}
     for name, spec in config["runtimes"].items():
         if not name.strip() or not isinstance(spec, dict):
@@ -87,11 +90,13 @@ def compose(store, home, state, config, workspace=None):
         else:
             runtimes[name] = CommandRuntime(**spec)
     project = workspace.root if workspace else Path(state["project"])
-    tools = Tools(project, isolated=workspace.ignores if workspace else None)
+    git = workspace.git if workspace else None
+    verifier = Verifier(project, git=git)
+    tools = Tools(project, isolated=workspace.ignores if workspace else None, git=git,
+                  check=partial(verifier.check, cancel=cancel))
     policy = (ROOT / "PHILOSOPHY.md").read_text()
     return Engine(store, runtimes, Models(config["models"]), Context(**config.get("context", {})),
-                  Memory(home / "memory.sqlite3"), Artifacts(), tools,
-                  Verifier(project, git=workspace.git if workspace else None),
+                  Memory(home / "memory.sqlite3"), Artifacts(), tools, verifier,
                   list(definitions()), workers=state["workers"], system=policy,
                   parallel_tokens=config.get("parallel_tokens"), parallel_cost=config.get("parallel_cost"),
                   workspace=workspace)
@@ -284,7 +289,7 @@ def main(argv):
                     if cancel.is_set():
                         return 130
                     raise
-            engine = compose(store, home, state, config, workspace)
+            engine = compose(store, home, state, config, workspace, cancel)
             state = engine.run(state, answer=args.answer, approve=args.approve, cancel=cancel,
                                task_id=args.task_id)
         result = describe(state)

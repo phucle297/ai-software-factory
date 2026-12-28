@@ -7,8 +7,8 @@ Use a trusted project, trusted runtime executable and operator-reviewed verifica
 | Boundary | Enforced behavior | Operator responsibility |
 | --- | --- | --- |
 | Tool request | The broker requires the tool in both the assigned role and the task. An unknown tool fails even with approval. | Grant only the necessary names and paths. |
-| Local files | Only UTF-8 reads and writes up to 1 MiB under explicit task paths. Links and special files are denied. | Protect the project from concurrent external writers and mount changes. |
-| Execution and network | No built-in agent tool for either. Extensions always need approval. | Inspect the code behind each extension and isolate it. |
+| Local files | Only UTF-8 files up to 1 MiB under explicit task paths. Links and special files are denied. | Protect the project from concurrent external writers and mount changes. |
+| Execution and network | No agent tool accepts a command or a URL. `check` can only run a gate the operator defined for the task. Extensions always need approval. | Inspect the code behind each extension and isolate it. |
 | Runtime process | Separate temporary working directory, argument vector, minimal environment, time and output limits. | The process retains the operating system permissions of the user, including network access. |
 | Verification process | Only trusted plan or CLI commands run. The harness records process results independently. | Commands execute in the project and can run project code. Isolate tests and keep gate definitions outside agent write scope. |
 
@@ -22,8 +22,21 @@ A task granting `"tools": ["read", "write"]` and `"paths": ["src", "notes.txt"]`
 | --- | --- | --- |
 | `read` | `{"path":"src/file.txt"}` | `{"content":"example"}` |
 | `write` | `{"path":"notes.txt","content":"example"}` | `{"bytes":7}` |
+| `edit` | `{"path":"src/a.py","old":"x = 1","new":"x = 2"}` | `{"bytes":6,"replaced":1}` |
+| `list` | `{"path":"src"}` | `{"files":["src/a.py"],"truncated":false}` |
+| `grep` | `{"pattern":"def \\w+","path":"src"}` | `{"matches":[{"path":"src/a.py","line":3,"text":"def run():"}],"truncated":false,"skipped":0}` |
+| `check` | `{"name":"unit"}` | `{"name":"unit","status":"failed","exit_code":1,"stdout_tail":"...","stderr_tail":"","final":false,"changed":[]}` |
 
-For smaller reads, supply an optional nonnegative integer `offset` and positive integer `limit` in Unicode code points. The default reads from the start to the end. Every request checks the full file against the 1 MiB cap and scans all decoded text for secrets before returning a page. A recognized secret anywhere in the file blocks every page.
+- `edit` replaces one exact string. It fails if the text is missing or occurs more than once.
+- `list` returns at most 1,000 regular files, with optional `limit` and `offset`. Without `path` it covers all task paths. In a git project it omits ignored files.
+- `grep` uses Python regular expressions, or plain text with `"literal": true`. It returns at most 200 matches from up to 32 MiB of text. The search runs in a child process that is stopped after ten seconds, so a slow pattern cannot stall the run. `skipped` counts binary, oversized or secret-bearing files.
+- `check` runs one of the task's own gates by name. The worker sees the names in `task.checks` and cannot pass a command. Output is redacted and bounded. In a worktree, file changes made by the gate are undone. A passing check is never evidence.
+
+`list` and `grep` hide links, special files and protected names. Results are also capped at about 32 KiB. The bundled `swe` role may use every tool. `qa` may use `read`, `list`, `grep` and `check`. Other roles may use `read`, `list` and `grep`.
+
+A correctable mistake, such as a missing file, an invalid argument or an ambiguous edit, returns `{"error":"..."}` to the worker and uses a step, not an attempt. A permission, scope, protected path or credential violation fails the attempt.
+
+For smaller reads, supply an optional nonnegative integer `offset` and positive integer `limit` in Unicode code points. The default reads from the start to the end. Every request checks the full file against the 1 MiB cap and scans all decoded text for secrets before returning a page. A recognized secret anywhere in the file blocks every page and every edit.
 
 Protected names include source control metadata, common credential directories, private keys and environment files. Sanitized `.env.example`, `.env.sample` and `.env.template` files still undergo content checks. The broker and bundled command adapter reject recognized credential assignments, common access token formats, private key markers and known credential values of at least eight characters from the parent environment. Detection is heuristic. It may miss novel formats, encoded values or secrets split across events. Child processes and custom providers can bypass these checks. Gate evidence contains stream hashes and a redacted tail of at most 8 KiB per stream. A retry receives that tail as untrusted data. Project code controls this text, so a worker can still be influenced by it.
 

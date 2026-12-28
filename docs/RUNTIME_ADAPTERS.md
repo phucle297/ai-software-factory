@@ -42,7 +42,7 @@ Write one object per line to standard output. With streaming enabled, emit zero 
 {"status":"tool","summary":"Create the greeting","output":{"name":"write","args":{"path":"greeting.txt","content":"Hello!\n"}}}
 ```
 
-After the broker executes an allowed tool, the harness invokes the runtime again with a new request. If compaction leaves only an excerpt of a large read, request a smaller page from the file.
+After the broker executes an allowed tool, the harness invokes the runtime again with a new request. See the [tool reference](../SECURITY.md#file-tools) for every tool, its arguments and its error results. If compaction leaves only an excerpt of a large read, request a smaller page from the file.
 
 ```json
 {"status":"tool","summary":"Read the next section","output":{"name":"read","args":{"path":"src/file.txt","offset":1000,"limit":500}}}

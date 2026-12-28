@@ -8,6 +8,7 @@ from pathlib import Path
 import stat
 import time
 
+from .ports import ToolError
 from .process import command, duration, run
 from .security import is_protected, printable, redact, tail
 from .workspace import Git, summarize
@@ -209,6 +210,24 @@ class Verifier:
             check[key + "_sha256"] = stream.digest.hexdigest()
             check[key + "_tail"] = stream.text()
         return check
+
+    def check(self, task, name, *, cancel=None):
+        """Give a worker early feedback from one of its own gates. This is never evidence."""
+        gates = {gate["name"]: gate for gate in _gates(task)}
+        if name not in gates:
+            raise ToolError(f"unknown gate, choose one of {sorted(gates)}")
+        try:
+            before = _snapshot(self.project, self.git)
+            check = self._execute(gates[name], duration(task.get("timeout", 600)), cancel)
+            changed = _changed(before, _snapshot(self.project, self.git))
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
+        protected = [path for path in changed if is_protected(task, path)]
+        if protected:
+            raise ValueError("a gate changed protected paths: " + summarize(protected))
+        kept = ("name", "status", "exit_code", "reason", "stdout_tail", "stderr_tail")
+        return dict({k: check[k] for k in kept if k in check}, final=False,
+                    changed=[printable(path) for path in changed[:50]])
 
     def verify(self, task, *, cancel=None):
         gates = _gates(task)

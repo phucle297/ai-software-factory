@@ -12,7 +12,7 @@ from .graph import (check_schema, compatible, delegate, names, new_state, nonemp
                     schedule, validate_graph)
 from .lifecycle import Lifecycle
 from .ports import (ApprovalRequired, ArtifactRegistry, ContextCapacity, ContextStrategy, MemoryBackend,
-                    Router, Runtime, Scheduler, Storage, ToolProvider, Verification)
+                    Router, Runtime, Scheduler, Storage, ToolError, ToolProvider, Verification)
 from .security import check_scope, redact
 from .workspace import summarize
 
@@ -182,7 +182,16 @@ class Engine:
         task.update(status="RUNNING", operation=deepcopy(call))
         self.store.save(self.state)  # Consume an approval before the broker can act.
         try:
-            result = self.tools.execute(deepcopy(task), deepcopy(role), deepcopy(call), approved=approved)
+            before = self.workspace.checkpoint() if self.workspace and call["name"] == "check" else None
+            try:
+                result = self.tools.execute(deepcopy(task), deepcopy(role), deepcopy(call), approved=approved)
+            except ToolError as exc:
+                if approved:
+                    raise
+                result = {"error": str(exc)}  # Bounded by max_steps.
+            finally:
+                if before:
+                    self.workspace.restore(before)  # Gates run project code that can write anywhere.
         except ApprovalRequired as exc:
             task.pop("operation")
             if approved:
@@ -216,6 +225,8 @@ class Engine:
         contract = {k: task[k] for k in ("id", "objective", "acceptance", "parent", "requires",
                     "paths", "risk", "attempts", "constraints", "issues", "output_tokens",
                     "reason", "answer", "max_attempts") if k in task}
+        if "check" in task["tools"]:
+            contract["checks"] = [gate["name"] for gate in task["gates"]]
         ids = [self.tasks[k]["result"] for k in task["depends"]]
         ids.extend(task[key] for key in ("handoff", "evidence") if key in task)
         if "result" in task and self.life.index[task["result"]]["kind"] == "review_finding":
@@ -529,6 +540,11 @@ class Engine:
                       cost=None if any(t["cost"] is None for t in tasks) else sum(t["cost"] for t in tasks))
         if status in ("SUCCEEDED", "FAILED"):
             self.life.record(tasks[0], "final_report", report)
+        if self.workspace and status in ("BLOCKED", "CANCELLED"):
+            try:
+                self.workspace.checkpoint()  # Lets a resume rebuild a lost worktree.
+            except ValueError as exc:
+                self.store.event("checkpoint_failed", reason=str(exc))
         self.state.update(status=status, report=report)
         self.store.save(self.state)
         self.store.event("run", run_id=self.state["id"], status=status)

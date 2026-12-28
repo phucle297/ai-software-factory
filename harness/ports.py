@@ -9,6 +9,10 @@ class ApprovalRequired(Exception):
     """The broker declined a call before side effects pending operator consent."""
 
 
+class ToolError(ValueError):
+    """A call the worker can correct. It had no effect, so it does not cost an attempt."""
+
+
 class Runtime(Protocol):
     features: Collection[str]
 
