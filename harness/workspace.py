@@ -14,7 +14,8 @@ from .security import has_secrets, is_manifest, printable, redact, tail
 SETUP_TIMEOUT = 3600
 PATCH_SCAN = 32 << 20
 _CONFIG = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "core.sparseCheckout=false",
-           "core.safecrlf=false", "core.trustctime=true", "core.untrackedCache=false")
+           "core.safecrlf=false", "core.trustctime=true", "core.untrackedCache=false",
+           "worktree.useRelativePaths=false")
 
 # Python can write bytecode caches despite PYTHONDONTWRITEBYTECODE. Untracked ones never count.
 UNTRACKED = ("--others", "--exclude=__pycache__/", "--exclude-standard")

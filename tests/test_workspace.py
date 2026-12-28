@@ -146,6 +146,18 @@ class WorkspaceTests(GitProject):
         again = self.cli("--resume", self.run_folder, code=2)
         self.assertTrue(again["pending"][0]["possible_credentials"])
 
+    def test_relative_worktree_configuration_is_overridden(self):
+        self.git("config", "worktree.useRelativePaths", "true")
+        blocked = self.cli("--plan", self.plan(self.task, replies={"work": [[fix()]]}), code=2)
+        self.assertEqual(self.approve(blocked)["status"], "SUCCEEDED")
+
+    def test_commit_works_without_a_git_identity(self):
+        self.git("config", "--unset", "user.name")
+        self.git("config", "--unset", "user.email")
+        blocked = self.cli("--plan", self.plan(self.task, replies={"work": [[fix()]]}), code=2)
+        done = self.approve(blocked)
+        self.assertEqual(self.git("show", "-s", "--format=%ae", done["delivery"]["commit"]), "aisf@localhost")
+
     def test_no_changes_need_no_approval(self):
         done = self.cli("--plan", self.plan(self.make("work", "import app")))
         self.assertEqual(done["status"], "SUCCEEDED")

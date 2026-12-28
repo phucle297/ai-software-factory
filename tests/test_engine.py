@@ -266,6 +266,14 @@ class EngineTests(unittest.TestCase):
         self.assertIn("assert 1 == 2", failure["checks"][0]["stdout_tail"])
         self.assertNotIn("stdout_tail", json.dumps(second["artifacts"]))
 
+    def test_new_attempt_does_not_inherit_the_last_tool_result(self):
+        (self.project / "x").write_text("text")
+        runtime = FakeRuntime([reply("tool", name="read", args={"path": "x"}), reply("ok")])
+        plan = self.failing("raise SystemExit(1)", max_attempts=2, tools=["read"], paths=["x"])
+        self.engine(runtime).run(self.state(plan))
+        outputs = [len(r["context"]["sections"]["tool_outputs"]) for r in runtime.requests]
+        self.assertEqual(outputs, [0, 1, 0])
+
     def test_large_failure_fits_the_context_budget(self):
         program = "import sys;print('q' * 9000 + 'LAST');sys.stderr.write('e' * 9000);sys.exit(1)"
         self.model["context_window"] = 4000

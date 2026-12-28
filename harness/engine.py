@@ -278,6 +278,7 @@ class Engine:
         if task["status"] == "PENDING":
             task.update(status="READY", attempts=task["attempts"] + 1, steps=0)
             task.pop("retry_at", None)
+            task.pop("tool_result", None)  # A new attempt starts from the handoff and the failure.
             self.life.spawn(task, role)
         elif self.life.owner(task)["status"] == "SUSPENDED":
             self.life.spawn(task, role)
