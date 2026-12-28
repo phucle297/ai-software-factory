@@ -447,7 +447,10 @@ class Engine:
 
     def _verify(self, task):
         try:
+            before = self.workspace.checkpoint() if self.workspace else None
             evidence = self.verifier.verify(deepcopy(task), cancel=self.cancel)
+            if before and evidence.get("protected"):
+                self.workspace.restore(before)
         except (OSError, ValueError) as exc:
             evidence = dict(status="UNVERIFIED", reason=str(exc), checks=[])
         status = evidence["status"]
@@ -466,7 +469,8 @@ class Engine:
                 self.life.transition(task, "SUCCEEDED")
                 self.life.transition(task, "RETIRED")
         elif status == "FAILED":
-            self._fail(task, "Verification failed. Inspect the latest test evidence.")
+            self._fail(task, "Verification failed. " + (evidence.get("reason")
+                                                        or "Inspect the latest test evidence."))
         else:
             task["recheck"] = True
             self._block(task, evidence.get("reason") or status)

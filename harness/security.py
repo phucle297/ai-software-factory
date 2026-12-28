@@ -94,13 +94,17 @@ def _fold(path):
     return Path(unicodedata.normalize("NFC", str(path)).casefold())
 
 
+def is_protected(task, path):
+    return any(p == "." or _fold(path).is_relative_to(_fold(p)) for p in task.get("protected_paths", []))
+
+
 def check_scope(task, value, *, write=False):
     """Return the path if this task may use it. "." grants the whole project."""
     path = _path(value)
     roots = task.get("paths")
     if not isinstance(roots, list) or not any(p == "." or path.is_relative_to(_path(p)) for p in roots):
         raise ValueError("file outside task scope")
-    if write and any(_fold(path).is_relative_to(_fold(Path(p))) for p in task.get("protected_paths", [])):
+    if write and is_protected(task, path):
         raise ValueError(f"change to protected path {printable(path)}")
     return path
 

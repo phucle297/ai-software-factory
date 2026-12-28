@@ -90,7 +90,8 @@ def compose(store, home, state, config, workspace=None):
     tools = Tools(project, isolated=workspace.ignores if workspace else None)
     policy = (ROOT / "PHILOSOPHY.md").read_text()
     return Engine(store, runtimes, Models(config["models"]), Context(**config.get("context", {})),
-                  Memory(home / "memory.sqlite3"), Artifacts(), tools, Verifier(project),
+                  Memory(home / "memory.sqlite3"), Artifacts(), tools,
+                  Verifier(project, git=workspace.git if workspace else None),
                   list(definitions()), workers=state["workers"], system=policy,
                   parallel_tokens=config.get("parallel_tokens"), parallel_cost=config.get("parallel_cost"),
                   workspace=workspace)

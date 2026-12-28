@@ -9,7 +9,8 @@ import stat
 import time
 
 from .process import command, duration, run
-from .security import redact, tail
+from .security import is_protected, printable, redact, tail
+from .workspace import Git, summarize
 
 TAIL = 8 << 10
 _RAW = 64 << 10
@@ -36,42 +37,115 @@ class _Stream:
         return tail(redact(raw.decode("utf-8", "replace")), TAIL)
 
 
+# Files, bytes and seconds per scan. Git scans skip ignored files, so they can be larger.
+PLAIN_LIMITS = (25_000, 256 << 20, 10)
+GIT_LIMITS = (200_000, 2 << 30, 60)
+
+
 def _raise(error):
     raise error
 
 
-def _snapshot(project):
-    digest = hashlib.sha256()
-    remaining = 256 << 20
-    entries = 0
-    deadline = time.monotonic() + 10
+class _Scan:
+    """Map each path to a digest of its mode and content without following links."""
+
+    def __init__(self, limits):
+        self.files, self.bytes, self.seconds = limits
+        self.deadline = time.monotonic() + self.seconds
+        self.size, self.entries = 0, {}
+
+    def _check(self):
+        for exceeded, limit in ((len(self.entries) > self.files, f"{self.files} files"),
+                                (self.size > self.bytes, f"{self.bytes} bytes"),
+                                (time.monotonic() > self.deadline, f"{self.seconds} seconds")):
+            if exceeded:
+                raise ValueError(f"snapshot limit exceeded: more than {limit}")
+
+    def put(self, path, value):
+        self.entries[path] = value
+        self._check()
+
+    def add(self, path, name, fd=None):
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        contents = hashlib.sha256()
+        if stat.S_ISLNK(info.st_mode):
+            contents.update(os.fsencode(os.readlink(name, dir_fd=fd)))
+        elif stat.S_ISREG(info.st_mode):
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as f:
+                while block := f.read(65536):
+                    self.size += len(block)
+                    self._check()
+                    contents.update(block)
+        elif not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"cannot snapshot special file {printable(path)}")
+        self.put(path, f"{info.st_mode:o} {contents.hexdigest()}")
+
+
+def _walk(project):
+    scan = _Scan(PLAIN_LIMITS)
+    for root, dirs, files, fd in os.fwalk(project, onerror=_raise):
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "__pycache__"))
+        for name in dirs + sorted(files):
+            scan.add(os.path.relpath(os.path.join(root, name), project), name, fd)
+    return scan.entries
+
+
+def _tracked(project, git):
+    """Tracked files plus untracked files that git does not ignore."""
+    scan = _Scan(GIT_LIMITS)
+    folders = {"": True}
+
+    def real(folder):
+        # A path below a link belongs to another tree. Git treats the tracked file as deleted.
+        if folder not in folders:
+            full = project / folder
+            folders[folder] = (real(os.path.dirname(folder)) and full.is_dir() and not full.is_symlink())
+        return folders[folder]
+
+    modules = {}
+    listed = git.names("ls-files", "-z", "--others", "--exclude-standard")
+    for entry in git.names("ls-files", "-z", "--stage"):
+        meta, path = entry.split("\t", 1)
+        listed.append(path)
+        if meta.startswith("160000 "):
+            modules[path] = meta.split()[1]
+    for path in listed:
+        full = project / path
+        if path.endswith("/"):
+            raise ValueError(f"nested git repositories are not supported: {printable(path)}")
+        if not real(os.path.dirname(path)) or not os.path.lexists(full) or (
+                path not in modules and full.is_dir() and not full.is_symlink()):
+            scan.put(path, "deleted")
+        elif path in modules:
+            scan.put(path, _submodule(full, path, modules[path]))
+        else:
+            scan.add(path, full)
+    return scan.entries
+
+
+def _submodule(full, path, commit):
+    if full.is_symlink() or not full.is_dir() or not any(full.iterdir()):
+        return "unpopulated"
+    git = Git(full)
+    if (not os.path.lexists(full / ".git") or git.text("rev-parse", "HEAD") != commit
+            or git.names("status", "--porcelain", "-z")):
+        raise ValueError(f"changes in submodule {printable(path)} are not supported")
+    return commit
+
+
+def _snapshot(project, git=None):
     try:
-        for root, dirs, files, fd in os.fwalk(project, onerror=_raise):
-            dirs[:] = sorted(d for d in dirs if d not in (".git", "__pycache__"))
-            for name in dirs + sorted(files):
-                entries += 1
-                if entries > 25000 or time.monotonic() > deadline:
-                    return None
-                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                path = os.path.relpath(os.path.join(root, name), project)
-                digest.update(os.fsencode(path) + b"\0" + str(info.st_mode).encode() + b"\0")
-                if stat.S_ISLNK(info.st_mode):
-                    digest.update(os.fsencode(os.readlink(name, dir_fd=fd)) + b"\0")
-                elif stat.S_ISREG(info.st_mode):
-                    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                    with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as f:
-                        contents = hashlib.sha256()
-                        while block := f.read(65536):
-                            remaining -= len(block)
-                            if remaining < 0 or time.monotonic() > deadline:
-                                return None
-                            contents.update(block)
-                        digest.update(contents.digest())
-                elif not stat.S_ISDIR(info.st_mode):
-                    return None
-        return digest.hexdigest()
-    except (OSError, RecursionError):
-        return None
+        return _tracked(project, git) if git else _walk(project)
+    except (OSError, RecursionError) as error:
+        raise ValueError(f"cannot snapshot project: {error.strerror if isinstance(error, OSError) else error}") from None
+
+
+def _digest(entries):
+    digest = hashlib.sha256()
+    for path in sorted(entries):
+        digest.update(os.fsencode(path) + b"\0" + entries[path].encode() + b"\0")
+    return digest.hexdigest()
 
 
 def _gates(task):
@@ -94,14 +168,23 @@ def _gates(task):
     return gates
 
 
+def _changed(before, after):
+    return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+
+
 class Verifier:
-    def __init__(self, project: Path, *, required=None):
+    def __init__(self, project: Path, *, required=None, git=None):
         self.project = project.resolve(strict=True)
+        self.git = git or (Git(self.project) if os.path.lexists(self.project / ".git") else None)
         self.required = ({"high": {"security", "review"}} if required is None else required)
 
     def current(self, evidence):
-        return (evidence.get("status") == "VERIFIED" and bool(evidence.get("checks"))
-                and bool(evidence.get("snapshot")) and evidence["snapshot"] == _snapshot(self.project))
+        if evidence.get("status") != "VERIFIED" or not evidence.get("checks") or not evidence.get("snapshot"):
+            return False
+        try:
+            return evidence["snapshot"] == _digest(_snapshot(self.project, self.git))
+        except ValueError:
+            return False  # The recheck reports the reason.
 
     def _execute(self, gate, timeout, cancel):
         streams = {key: _Stream() for key in ("stdout", "stderr")}
@@ -132,9 +215,10 @@ class Verifier:
         result = {"status": "UNVERIFIED", "checks": [], "critical": False, "snapshot": None}
         if not gates:
             return dict(result, reason="no gates")
-        before = _snapshot(self.project)
-        if not before:
-            return dict(result, reason="cannot snapshot project")
+        try:
+            before = _snapshot(self.project, self.git)
+        except ValueError as exc:
+            return dict(result, reason=str(exc))
         deadline = time.monotonic() + duration(task.get("timeout", 600))
         passed, covered = set(), set()
         for gate in gates:
@@ -152,11 +236,22 @@ class Verifier:
         result["uncovered"] = sorted(set(task["acceptance"]) - covered)
         if cancel is not None and cancel.is_set():
             return dict(result, reason="cancelled")
+        try:
+            changed = _changed(before, _snapshot(self.project, self.git))
+        except ValueError as exc:
+            return dict(result, status="FAILED" if result["critical"] else "UNVERIFIED", reason=str(exc))
+        if changed:
+            result["changed"] = [printable(path) for path in changed[:50]]
+            result["reason"] = "project changed while checking: " + summarize(changed)
+        protected = [path for path in changed if is_protected(task, path)]
+        if protected:
+            return dict(result, status="FAILED", protected=True,
+                        reason="a gate changed protected paths: " + summarize(protected))
         if result["critical"]:
             return dict(result, status="FAILED")
-        if before != _snapshot(self.project):
-            return dict(result, reason="project changed while checking")
-        result["snapshot"] = before
+        if changed:
+            return result
+        result["snapshot"] = _digest(before)
         if result["missing_gates"] or result["uncovered"] or len(passed) != len(gates):
             return dict(result, status="PARTIALLY_VERIFIED")
         return dict(result, status="VERIFIED")
