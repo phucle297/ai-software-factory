@@ -534,6 +534,9 @@ class Engine:
                 evidence = self.verifier.verify(deepcopy(task), cancel=self.cancel)
         except (OSError, ValueError) as exc:
             evidence = dict(status="UNVERIFIED", reason=str(exc), checks=[])
+        self._judge(task, evidence)
+
+    def _judge(self, task, evidence):
         status = evidence["status"]
         if status == "VERIFIED" and (not task["gates"] or not evidence["checks"]
                                      or evidence.get("critical")):
@@ -620,12 +623,54 @@ class Engine:
         self.store.event("run", run_id=self.state["id"], status=status)
         return self.state
 
+    def _verify_clean(self, tree):
+        """Run setup and every gate on exactly this tree in a fresh checkout.
+
+        Return None if it passed, a finished state if the run stops, or False if a task needs more work."""
+        if self.state.get("clean", {}).get("tree") == tree:
+            return None
+        self.store.event("clean_verification", tree=tree)
+        scratch, passed = self.workspace.scratch("final"), {}
+        try:
+            try:
+                scratch.open(tree, self.cancel)
+            except (OSError, ValueError) as exc:
+                if self.cancel.is_set():
+                    return self._finish("CANCELLED")
+                self.state["blocked"] = f"cannot prepare a clean checkout of the final files: {exc}"
+                return self._finish("BLOCKED")
+            verifier = self.verifier.at(scratch.root, scratch.git)
+            for task in self.tasks.values():
+                try:
+                    evidence = verifier.verify(deepcopy(task), cancel=self.cancel)
+                    scratch.restore(tree)
+                except (OSError, ValueError) as exc:
+                    evidence = dict(status="UNVERIFIED", reason=str(exc), checks=[])
+                if self.cancel.is_set():
+                    return self._finish("CANCELLED")
+                evidence["clean"] = True
+                if evidence["status"] != "VERIFIED":
+                    detail = evidence.get("reason") or "See the failed checks."
+                    evidence["reason"] = ("The result does not hold in a clean checkout of the final files, "
+                                          "without ignored files left in the worktree. " + detail)
+                    self._judge(task, evidence)
+                    self.store.save(self.state)
+                    return False
+                passed[task["id"]] = self.life.record(task, "test_evidence", evidence, "verifier")
+        finally:
+            scratch.discard()
+        self.state["clean"] = {"tree": tree, "evidence": passed}
+        self.store.save(self.state)
+        return None
+
     def _deliver(self):
-        """Every gate passed. Hold a worktree's combined diff for one operator decision."""
-        final, paths = self.workspace.review() if self.workspace else (None, [])
-        if final is None:
-            self.state.pop("final", None)
+        """Every gate passed. Hold a worktree's combined diff for one operator decision.
+
+        Return None if the clean verification sent a task back."""
+        if not self.workspace:
             return self._finish("SUCCEEDED")
+        final, paths = self.workspace.review()
+        tree = self.workspace.info["tree"]
         previous = self.state.get("final")
         stray = [p for p in paths if not any(self._allows(t, p) for t in self.tasks.values())]
         if stray:
@@ -633,6 +678,12 @@ class Engine:
             self.state["blocked"] = ("files changed outside every task scope or in protected paths: "
                                      + summarize(stray))
             return self._finish("BLOCKED")
+        stopped = self._verify_clean(tree)
+        if stopped is not None:
+            return stopped or None
+        if final is None:
+            self.state.pop("final", None)
+            return self._finish("SUCCEEDED")
         if previous and previous["approved"]:
             if previous["id"] == final["id"]:
                 previous["commit"] = self.workspace.commit(final)
@@ -682,7 +733,9 @@ class Engine:
                     if self.cancel.is_set():
                         break
                     if all(t["status"] == "SUCCEEDED" for t in tasks):
-                        return self._deliver()
+                        finished = self._deliver()
+                        if finished:
+                            return finished
                     continue
                 blocked = [t for t in tasks if t["status"] == "BLOCKED"]
                 candidates = [t for t in tasks if t["status"] in ("PENDING", "READY")

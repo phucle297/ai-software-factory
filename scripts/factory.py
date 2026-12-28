@@ -224,7 +224,7 @@ def describe(state):
                             "tool": approval["call"]["name"] if approval else None})
     final, delivery = state.get("final"), None
     if final and not final["approved"]:
-        pending.append(dict({key: final[key] for key in ("diff", "diff_sha256", "files",
+        pending.append(dict({key: final[key] for key in ("tree", "diff", "diff_sha256", "files",
                                                           "dependency_changes", "deletions",
                                                           "possible_credentials")},
                             task=None, reason="approve the final diff", approval_id=final["id"], tool=None))

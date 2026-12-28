@@ -61,7 +61,8 @@ class EndToEndTests(GitProject):
         state = self.state()
         self.assertEqual(state["tasks"]["rate"]["attempts"], 2)
         evidence = [a["content"] for a in state["artifacts"] if a["kind"] == "test_evidence"]
-        self.assertEqual([e["status"] for e in evidence], ["FAILED", "VERIFIED"])
+        self.assertEqual([e["status"] for e in evidence], ["FAILED", "VERIFIED", "VERIFIED"])
+        self.assertEqual([e.get("clean", False) for e in evidence], [False, False, True])
         self.assertIn("expected RATE 7, got 2", evidence[0]["checks"][0]["stderr_tail"])
         self.assertEqual(state["approvals"], [])
         branch = state["worktree"]["branch"]

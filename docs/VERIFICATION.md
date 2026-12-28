@@ -58,6 +58,17 @@ Only `VERIFIED` can satisfy the task. A result of the `check` tool never does. I
 
 The next attempt receives the failed checks from the latest evidence in a separate `failure` context section marked `"untrusted": true`. The [context budget](CONTEXT_ENGINE.md) shortens the tails when necessary.
 
+## Clean final verification
+
+In a git project, gates in the run's worktree can read ignored files that the commit will not contain, such as an edited dependency. Before asking for the final approval, the harness therefore checks out the exact final tree in a temporary worktree at `FACTORY_HOME/worktrees/<run-id>.final`, runs `setup` there and then runs every gate of every task. The approval is bound to that tree. This also happens when a run ends without a change to deliver.
+
+- A failed gate sends its task back for another attempt with the failure output. This uses the normal attempt limit.
+- A failed `setup` blocks the run without using an attempt. Resume after fixing the cause.
+- The result is stored as `test_evidence` with `"clean": true` and is reused as long as the tree stays the same.
+- The temporary worktree is removed afterwards. After a hard kill, the next `--resume` of that run removes it.
+
+Plan for the time and disk space of a second `setup`. Caches outside the worktree, such as a package manager's cache in your home directory, are shared with `setup` and are not verified.
+
 ## Execution boundaries
 
 Checks run sequentially in the project directory with a restricted environment and no implicit shell. The environment sets `PYTHONDONTWRITEBYTECODE=1`, but `python3 -I` ignores it. Add `-B` to such gates when they import project code. Otherwise Python can reuse stale bytecode after a quick edit of the same size and report the wrong result. Use absolute tool paths or [`gate_env`](#gate-environment) for executables outside the system search path. Set [`gate_prefix`](../SECURITY.md#what-the-harness-does-not-contain) to run every gate through a container wrapper. The batch shares the task timeout as its own execution budget. Each process has a 4 MiB combined output cap. Without git, keep verbose logs and build products outside the measured tree. See [process trust](../SECURITY.md).
@@ -66,4 +77,4 @@ The verifier fingerprints relative names, file modes, file contents and symbolic
 
 A persistent change during a check invalidates its evidence, and `changed` lists up to 50 affected paths. In a worktree, the files are restored after every verification. New files left by a gate, such as test reports, are removed, listed in `created` and do not affect the result. Changed or deleted project files still prevent verification. A file that a gate puts back after the task deleted it counts as changed. If a gate changes or creates a file in one of the task's `protected_paths`, the attempt fails, because a new file there could influence a later gate. Ignored files are not restored. The engine can recheck freshness using `current(evidence)`. Keep harness state outside the project.
 
-Gates can read ignored files that the final commit does not contain. Snapshots cannot detect transient changes reverted between scans, external dependencies, data behind symbolic links or changes after final delivery. A saved report describes the past run. For larger projects or external build systems, implement the `Verification` port with a suitably scoped freshness strategy.
+Snapshots cannot detect transient changes reverted between scans, external dependencies, data behind symbolic links or changes after final delivery. A saved report describes the past run. For larger projects or external build systems, implement the `Verification` port with a suitably scoped freshness strategy.

@@ -185,6 +185,10 @@ class Verifier:
         self.env = dict(env or {})  # Added to the minimal default environment.
         self.required = ({"high": {"security", "review"}} if required is None else required)
 
+    def at(self, project, git):
+        """The same gates and settings in another worktree whose contents the caller controls."""
+        return Verifier(project, required=self.required, git=git, prefix=self.prefix, env=self.env, isolated=True)
+
     def current(self, evidence):
         if evidence.get("status") != "VERIFIED" or not evidence.get("checks") or not evidence.get("snapshot"):
             return False

@@ -12,6 +12,7 @@ from .process import LaunchError, run as execute
 from .security import has_secrets, is_manifest, printable, redact, tail
 
 SETUP_TIMEOUT = 3600
+SCRATCH = ("final",)  # Run ids contain no dot, so the suffix cannot name another run.
 PATCH_SCAN = 32 << 20
 _CONFIG = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "core.sparseCheckout=false",
            "core.safecrlf=false", "core.trustctime=true", "core.untrackedCache=false",
@@ -81,6 +82,18 @@ def base_commit(project):
     return git.text("rev-parse", "HEAD")
 
 
+def _delete(path):
+    """Remove a directory tree, including folders that a gate or setup made read-only."""
+    if path.is_symlink() or not path.exists():
+        return
+    path.chmod(0o700)
+    for folder, names, _ in os.walk(path):
+        for name in names:
+            if not os.path.islink(os.path.join(folder, name)):
+                os.chmod(os.path.join(folder, name), 0o700)
+    shutil.rmtree(path)
+
+
 def plan_worktree(home, run_id, base):
     return {"path": str(home / "worktrees" / run_id), "branch": f"aisf/{run_id}", "base": base,
             "gitdir": None, "tree": None, "restore": None, "ready": False, "setup_done": False,
@@ -101,6 +114,8 @@ class Workspace:
     def prepare(self, save, cancel=None):
         """Create or validate the worktree, then run setup once. Safe to call again after any stop."""
         info = self.info
+        for name in SCRATCH:
+            self.scratch(name).discard()  # Left by a process that was killed.
         if not info["ready"]:
             self._discard_unused()
             self._create()
@@ -193,6 +208,9 @@ class Workspace:
         except ValueError:
             self.restore(before)
             raise
+
+    def scratch(self, name):
+        return Scratch(self, name)
 
     # Tree snapshots, stored as unreferenced git objects
 
@@ -310,3 +328,30 @@ class Workspace:
         visible("read-tree", final["tree"])
         visible("update-index", "-q", "--refresh", ok=(0, 1))
         return head
+
+
+class Scratch(Workspace):
+    """A temporary detached worktree. It never holds edits that anyone needs."""
+
+    def __init__(self, owner, name):
+        self.state, self.env, self.source = owner.state, owner.env, owner.source
+        self.root = owner.root.with_name(f"{owner.root.name}.{name}")
+        self.index = owner.folder / f"{name}-index"
+        self.info = {"tree": None}
+        self.git = None
+
+    def open(self, tree, cancel=None):
+        """Check out exactly this tree on top of the base commit and run setup in it."""
+        self.discard()
+        base = self.state["worktree"]["base"]
+        self.source("worktree", "add", "-q", "--detach", str(self.root), base)
+        self.git = Git(self.root, Git(self.root).text("rev-parse", "--absolute-git-dir"), self.index)
+        self.git("read-tree", base)
+        self.restore(tree)
+        self._setup(cancel)
+
+    def discard(self):
+        _delete(self.root)
+        self.source("worktree", "remove", "--force", "--force", str(self.root), ok=(0, 128))
+        for path in (self.index, self.index.with_name(self.index.name + ".lock")):
+            path.unlink(missing_ok=True)

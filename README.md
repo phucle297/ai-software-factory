@@ -89,7 +89,7 @@ A run on a git project works in its own worktree at `FACTORY_HOME/worktrees/<run
 
 - `setup` is an optional top-level list of argument arrays in the plan, for example `"setup": [["/usr/bin/npm", "ci"]]`. It runs once in the new worktree. Every gate command is then tried once, and one that cannot start blocks the run before any model call. Set [`gate_env`](docs/VERIFICATION.md#gate-environment) if gates need your toolchain's `PATH` or other variables. A setup command that fails or changes unignored files stops the run before any task starts.
 - Writes inside a task's `paths` need no approval per file. `protected_paths` lists files a task must not change, such as tests and gate scripts. A change there fails the attempt.
-- When every gate passes, the run blocks once. The report lists the changed files, dependency manifest changes and deletions, and the path of `final.diff`. Review it and use `--resume RUN --approve ID`. The approval covers exactly that diff. If the worktree changes first, the gates run again and a new approval is required.
+- When every gate passes, the harness repeats `setup` and all gates on the final files in a [fresh checkout](docs/VERIFICATION.md#clean-final-verification). Then the run blocks once. The report lists the changed files, dependency manifest changes and deletions, and the path of `final.diff`. Review it and use `--resume RUN --approve ID`. The approval covers exactly that diff. If the worktree changes first, the gates run again and a new approval is required.
 - After approval the harness commits to the run branch and prints a merge command. It never merges or pushes. Remove a finished worktree with `git worktree remove PATH`.
 
 Projects without git run in place and require approval for each overwrite.

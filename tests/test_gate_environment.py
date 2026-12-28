@@ -41,8 +41,9 @@ class GateEnvironmentTests(GitProject):
                                      replies={"work": [[FIX, check]]}), code=2)
         lines = log.read_text().splitlines()
         self.assertEqual(lines[0], "setup inherited test none none")
-        self.assertGreaterEqual(len(lines), 4)  # Setup, preflight, check and verification.
-        self.assertEqual(set(lines[1:]), {"gate inherited test none none"})
+        # Setup, preflight, check and verification, then setup and gates in the clean checkout.
+        self.assertEqual([line.split()[0] for line in lines], ["setup", "gate", "gate", "gate", "setup", "gate"])
+        self.assertEqual({line.split(" ", 1)[1] for line in lines}, {"inherited test none none"})
         self.assertNotIn("WANTED", json.dumps(self.requests("work")))
 
     def test_default_environment_stays_minimal(self):

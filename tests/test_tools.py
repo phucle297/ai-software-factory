@@ -169,7 +169,8 @@ class ToolRunTests(GitProject):
         self.assertEqual(task["attempts"], 1)
         # A passing check is a tool result. Only the verifier wrote evidence.
         evidence = [a for a in self.state()["artifacts"] if a["kind"] == "test_evidence"]
-        self.assertEqual([(a["author"], a["id"]) for a in evidence], [("verifier", task["evidence"])])
+        self.assertEqual([(a["author"], a["id"]) for a in evidence], [
+            ("verifier", task["evidence"]), ("verifier", self.state()["clean"]["evidence"]["work"])])
 
     def test_check_side_effects_are_undone(self):
         program = "open('junk','w').close()"

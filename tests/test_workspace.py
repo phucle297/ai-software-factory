@@ -137,7 +137,9 @@ class WorkspaceTests(GitProject):
             self.assertFalse((self.home / "runs").exists())
         path.write_text(json.dumps(dict(config, gate_prefix=[str(wrapper), "isolated"])))
         self.cli("--plan", plan, code=2)
-        self.assertEqual(log.read_text().splitlines(), [f"isolated|{self.tree()}"] * 3)  # Preflight, check, verification.
+        # Preflight, check and verification, then the clean verification in its own checkout.
+        self.assertEqual(log.read_text().splitlines(),
+                         [f"isolated|{self.tree()}"] * 3 + [f"isolated|{self.tree()}.final"])
 
     def test_final_approval_warns_about_possible_credentials(self):
         blocked = self.cli("--plan", self.plan(self.task, replies={"work": [[fix()]]}), code=2)

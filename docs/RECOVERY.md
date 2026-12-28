@@ -34,6 +34,7 @@ For a git project, the ledger also records the worktree path, its branch, the ba
 | Found on resume | Result |
 | --- | --- |
 | Worktree intact | Continue. Edits made while the run was stopped are kept, stale evidence is rechecked and the final diff includes them. |
+| Clean final verification was interrupted | Remove its temporary worktree and start it again. No attempt is used. |
 | A gate was interrupted | Restore the files recorded before it started. Edits made since then are undone, and their tree id is recorded as `discarded` in `events.jsonl`. |
 | Creation was interrupted | Remove the unused directory and create it again. |
 | Directory missing | Recreate it from the branch, restore the recorded edits and run `setup` again. |

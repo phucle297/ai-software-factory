@@ -38,7 +38,8 @@ class SideEffectTests(GitProject):
         wrong = tool("write", path="app.py", content="value = 3\n")
         task = self.make("import os;stale=os.path.exists('junit.xml')\n" + JUNIT + "assert not stale\n")
         self.cli("--plan", self.plan(task, replies={"work": [[wrong], [FIX]]}), code=2)
-        self.assertEqual([e["status"] for e in self.evidence()], ["FAILED", "VERIFIED"])
+        self.assertEqual([e["status"] for e in self.evidence() if not e.get("clean")],
+                         ["FAILED", "VERIFIED"])
 
     def test_changed_deleted_or_recreated_tracked_files_are_not_verified(self):
         for change, path in (("open('data.json','a').write('x')\n", "data.json"),
