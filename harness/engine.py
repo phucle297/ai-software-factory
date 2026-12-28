@@ -88,10 +88,11 @@ class Engine:
                 self.life.event(task, "interrupted")
                 if "reservation" in task:
                     self._charge_reserved(task)
+                problem = self._inspect(task)
                 if "operation" in task:
                     self._block(task, "Interrupted tool. Check its effect before answering.")
                 else:
-                    self._fail(task, "Interrupted invocation")
+                    self._fail(task, problem or "Interrupted invocation")
 
     def _block(self, task, reason):
         task.update(status="BLOCKED", reason=reason)
@@ -223,7 +224,7 @@ class Engine:
     def _sections(self, task, role):
         # Never forward gate commands, raw traces or the entire run state.
         contract = {k: task[k] for k in ("id", "objective", "acceptance", "parent", "requires",
-                    "paths", "risk", "attempts", "constraints", "issues", "output_tokens",
+                    "paths", "protected_paths", "risk", "attempts", "constraints", "issues", "output_tokens",
                     "reason", "answer", "max_attempts") if k in task}
         if "check" in task["tools"]:
             contract["checks"] = [gate["name"] for gate in task["gates"]]
@@ -329,12 +330,22 @@ class Engine:
             self._block(task, "Full context exceeds cost limit")
             return
         combined = None if cost is None or wave["cost"] is None else cost + wave["cost"]
+        native = getattr(self.runtimes[runtime_id], "native", False)
         if wave["tokens"] and (
-                self.parallel_tokens and tokens + wave["tokens"] > self.parallel_tokens
+                native or wave["native"]  # Its edits cannot be attributed if anything else runs.
+                or self.parallel_tokens and tokens + wave["tokens"] > self.parallel_tokens
                 or self.parallel_cost and (combined is None or combined > self.parallel_cost)):
             self.life.event(task, "deferred", tokens=tokens, cost=cost)
             return
-        wave.update(tokens=wave["tokens"] + tokens, cost=combined)
+        if native:
+            try:
+                if self.workspace is None:
+                    raise ValueError("This runtime edits files directly and needs a git project")
+                task["tree"] = self.workspace.checkpoint()
+            except ValueError as exc:
+                self._block(task, str(exc))
+                return
+        wave.update(tokens=wave["tokens"] + tokens, cost=combined, native=native)
         if ctx["pressure"] == "prepare":
             self.life.snapshot(task, "Context nearing limit")
         agent = self.life.owner(task)
@@ -409,14 +420,45 @@ class Engine:
         self.life.event(task, "delegated", children=ids)
         self._ready(task)
 
+    def _inspect(self, task):
+        """Check what a native agent changed. Undo the whole invocation on any violation."""
+        before = task.get("tree")
+        if before is None:
+            return None
+        problem = "git metadata" if self.workspace.reclaim() else None
+        try:
+            changed = [path for _, path in self.workspace.changes(before, self.workspace.checkpoint())]
+        except ValueError as exc:
+            problem = str(exc)
+        else:
+            role = self.roles[self.life.owner(task)["role"]]
+            tools = set(role["tools"]) & set(task["tools"] or role["tools"])
+            denied = [path for path in changed if not self._allows(task, path)]
+            if changed and not tools & {"write", "edit"}:
+                problem = "files from a read-only task: " + summarize(changed)
+            elif denied:
+                problem = "files outside the task scope or in protected paths: " + summarize(denied)
+        if problem:
+            discarded = self.workspace.restore(before)
+            problem = f"The agent changed {problem}. All changes from this invocation were undone."
+            self.life.event(task, "restored", reason=problem, discarded=discarded)
+        task.pop("tree")
+        return problem
+
     def _receive(self, task, request, future):
         try:
             reply = future.result()
         except (ValueError, OSError, TimeoutError) as exc:
             self._charge_reserved(task)
-            self._fail(task, "Cancelled invocation" if self.cancel.is_set() else str(exc) or "Runtime error")
+            problem = self._inspect(task)
+            self._fail(task, problem or ("Cancelled invocation" if self.cancel.is_set()
+                                         else str(exc) or "Runtime error"))
             return
         usage = self._usage(task, request, reply)
+        problem = self._inspect(task)
+        if problem:
+            self._fail(task, problem)
+            return
         if self.cancel.is_set():
             self._fail(task, "Cancelled invocation")
             return
@@ -508,7 +550,7 @@ class Engine:
                     or not compatible(task, chosen[:i])):
                 raise ValueError("scheduler violated graph or isolation constraints")
         prepared = []
-        wave = {"tokens": 0, "cost": 0}
+        wave = {"tokens": 0, "cost": 0, "native": False}
         for task in chosen:
             invocation = self._prepare(task, wave)
             if invocation:

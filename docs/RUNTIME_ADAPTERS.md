@@ -67,10 +67,40 @@ Every response requires a nonempty summary and an output object. Only `usage` an
 | `tool` | Require the tools feature and an exact `name` and `args` pair. See [permissions](../SECURITY.md). |
 | `delegate` | Propose `output.tasks` entries with `id`, `objective` and optional `requires`. The engine requires preauthorized objectives with trusted gates. |
 
+## Claude Code and Codex CLI
+
+These bundled adapters start an installed coding agent in the run's [worktree](../README.md#git-projects). The agent edits files with its own tools instead of the broker, so they require a git project.
+
+```json
+{
+  "runtimes": {
+    "claude": {"type": "claude", "executable": "/home/me/.local/bin/claude"},
+    "codex": {"type": "codex", "executable": "/usr/local/bin/codex"}
+  }
+}
+```
+
+| Option | Meaning |
+| --- | --- |
+| `executable` | Required absolute path. |
+| `env` | Names, never values, of the only environment variables passed to the CLI. Claude Code defaults to `HOME`, `USER`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CONFIG_DIR`. Codex defaults to `HOME`, `CODEX_HOME` and `CODEX_API_KEY`. `HOME` gives access to a saved login. `PATH` contains the executable's folder and the system path unless you list it. |
+| `bypass_permissions` | `false` by default. `true` removes the CLI's own permission checks and sandbox. Use it only inside a container or virtual machine. |
+
+The harness passes the `id` of the selected [model](MODEL_PROVIDERS.md) as `--model`, so use a name the CLI accepts. Give the model the features `structured` and `tools`, and restrict it with `runtimes`.
+
+| Runtime | Default mode |
+| --- | --- |
+| Claude Code | `--restricted --permission-mode acceptEdits --permission-prompts none`. It can read and edit files in the worktree but has no command tools. Requires version 2.1.259 or later. |
+| Codex CLI | `exec --sandbox workspace-write`. It can run commands inside the Codex sandbox. Your Codex configuration still applies, including MCP servers. |
+
+Before each invocation the harness records the worktree as a git tree. Afterwards it compares the result with the task's `paths` and `protected_paths`. The invocation is undone and the attempt fails if the agent changed another path, a protected or private name, the run branch or the worktree's `.git` file. A task is read-only if its role has no write tool, or if its `tools` list has neither `write` nor `edit`. Leave `tools` empty to allow edits within `paths`. The replaced tree id is recorded as `discarded` in `events.jsonl`, so you can inspect it with `git show`.
+
+An agent of this kind never runs at the same time as another task. Changes to ignored files are not checked, delivered or undone. The adapters return no structured review verdict, so use a command worker for reviews that must report one.
+
 ## Limits and extensions
 
 The bundled command transport limits requests to 8 MiB and combined output to 4 MiB per invocation. It polls for cancellation, checks deadlines and ends the process group on exit. It raises `ValueError` on timeout, cancellation, oversized output, malformed protocol or nonzero exit. Use a timeout in seconds greater than zero and at most 86400. The operating system can delay process creation or termination. See [security limitations](../SECURITY.md) before connecting a new worker.
 
 The CLI also recognizes `{"type":"fake"}`. In Python, `FakeRuntime(responses=[...])` consumes a queue of responses and then returns deterministic simulation results. It supports simulated sessions and streaming, records requests for tests and has a mutable `healthy` flag. It performs no inference.
 
-For another transport, implement the runtime port and register an instance in the runtime map passed to the engine. Choose explicit capabilities, enforce time and output limits, strip provider-specific fields and normalize failures without including private data. Custom transports must cooperate with cancellation. The CLI currently constructs only the two bundled adapters. There is no bundled remote client or live provider test.
+For another transport, implement the runtime port and register an instance in the runtime map passed to the engine. Choose explicit capabilities, enforce time and output limits, strip provider-specific fields and normalize failures without including private data. Custom transports must cooperate with cancellation. The CLI constructs only the bundled adapters. There is no bundled remote client. Tests of the Claude Code and Codex adapters use stub executables.

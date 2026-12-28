@@ -23,7 +23,7 @@ def duration(seconds):
     return seconds
 
 
-def run(argv, *, cwd, timeout, cancel, consume, payload=b"", limit=4 << 20):
+def run(argv, *, cwd, timeout, cancel, consume, payload=b"", limit=4 << 20, env=None):
     """Deliver bounded binary chunks to consume(channel, bytes), return exit code."""
     deadline = time.monotonic() + duration(timeout)
 
@@ -39,7 +39,7 @@ def run(argv, *, cwd, timeout, cancel, consume, payload=b"", limit=4 << 20):
         with tempfile.TemporaryFile() as source, selectors.DefaultSelector() as streams:
             source.write(payload)
             source.seek(0)
-            env = {"PATH": os.defpath, "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+            env = {"PATH": os.defpath, "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", **(env or {})}
             with subprocess.Popen(command(argv), cwd=cwd, env=env, stdin=source,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   start_new_session=True) as child:

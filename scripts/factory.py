@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from adapters.command import CommandRuntime
 from adapters.fake import FakeRuntime
+from adapters.native import ClaudeRuntime, CodexRuntime
 from harness.artifacts import Artifacts
 from harness.context import Context
 from harness.engine import Engine, new_state
@@ -36,6 +37,7 @@ CAPABILITIES = {
     "swe": ["implement"], "qa": ["test"], "reviewer": ["review"],
     "devops": ["operations"], "orchestrator": ["coordinate"],
 }
+NATIVE = {"claude": ClaudeRuntime, "codex": CodexRuntime}
 # Only the implementer can change files. A check runs the task's own gates.
 EXTRA_TOOLS = {"swe": ["write", "edit", "check"], "qa": ["check"]}
 
@@ -81,14 +83,22 @@ def settings(home, demo):
 
 
 def compose(store, home, state, config, workspace=None, cancel=None):
-    runtimes = {}
+    runtimes, skipped = {}, set()
     for name, spec in config["runtimes"].items():
         if not name.strip() or not isinstance(spec, dict):
             raise ValueError("expected named runtime definitions")
         if spec == {"type": "fake"}:
             runtimes[name] = FakeRuntime()
+        elif spec.get("type") in NATIVE:
+            if workspace is None:
+                skipped.add(name)
+                continue
+            options = {key: value for key, value in spec.items() if key != "type"}
+            runtimes[name] = NATIVE[spec["type"]](cwd=workspace.root, **options)
         else:
             runtimes[name] = CommandRuntime(**spec)
+    if skipped and (not runtimes or any(t.get("runtime") in skipped for t in state["tasks"].values())):
+        raise ValueError(f"runtimes {sorted(skipped)} edit files directly and need a git project")
     project = workspace.root if workspace else Path(state["project"])
     git = workspace.git if workspace else None
     verifier = Verifier(project, git=git)

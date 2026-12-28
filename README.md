@@ -23,7 +23,7 @@ Use a fresh shell after the demo to return to the default home at `~/.config/ais
 
 ## Connect a worker
 
-Keep the harness home outside the target project. Place a trusted `harness.json` there. Substitute your own executable and accurate model metadata in this example. The executable must implement the [JSON exchange](docs/RUNTIME_ADAPTERS.md). Ordinary chat or completion CLIs need a bridge.
+Keep the harness home outside the target project. Place a trusted `harness.json` there. Substitute your own executable and accurate model metadata in this example. The executable must implement the [JSON exchange](docs/RUNTIME_ADAPTERS.md). Ordinary chat or completion CLIs need a bridge. Bundled adapters connect [Claude Code and Codex CLI](docs/RUNTIME_ADAPTERS.md#claude-code-and-codex-cli) directly.
 
 ```json
 {
@@ -114,7 +114,7 @@ Back up customized bundled files before upgrading. Prefer a separate home for ev
 
 | Status | Scope |
 | --- | --- |
-| Implemented | Local locked execution, task graphs, bounded workers, command and deterministic adapters, scoped file tools, isolated git worktrees, explicit approvals, structured memory, artifact handoffs, context budgets, model routing, independent subprocess checks and JSON reports |
+| Implemented | Local locked execution, task graphs, bounded workers, command, Claude Code, Codex CLI and deterministic adapters, scoped file tools, isolated git worktrees, explicit approvals, structured memory, artifact handoffs, context budgets, model routing, independent subprocess checks and JSON reports |
 | Partial | Token and price estimates, lexical memory retrieval, explicit checklist decomposition, process-group cancellation and local crash recovery. Effectful operations may require reconciliation. |
 | Future integration points | Remote runtimes, provider discovery, native tokenizers, distributed stores and host-specific sandboxing. No services are bundled. |
 | Unsupported | Automatic conversion of legacy sessions, guaranteed exactly-once external effects, unsupervised production access, native interactive interception or autonomous proof of arbitrary semantic criteria |

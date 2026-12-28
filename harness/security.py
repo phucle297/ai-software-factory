@@ -392,7 +392,7 @@ class Tools:
             return
         if self.git:
             names = sorted(set(self.git.names("--literal-pathspecs", "ls-files", "-z", "--cached", "--others",
-                                              "--exclude-standard", "--", *map(str, roots))))
+                                              "--exclude=__pycache__/", "--exclude-standard", "--", *map(str, roots))))
         else:
             names = (name for root in roots for name in _walk_files(self.project, root))
         seen = set()

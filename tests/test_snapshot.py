@@ -30,6 +30,26 @@ class SnapshotTests(GitProject):
         self.assertEqual(evidence["status"], "VERIFIED", evidence)
         self.assertTrue(Verifier(self.project).current(evidence))
 
+    def test_unignored_bytecode_is_neither_a_change_nor_delivered(self):
+        # python -I ignores PYTHONDONTWRITEBYTECODE, so an ordinary import writes a cache.
+        program = "import sys;sys.path.insert(0,'.');import app;assert app.value == 2"
+        task = {"id": "work", "objective": "work", "tools": ["write", "list"], "paths": ["."],
+                "gates": [gate(program, "work")]}
+        plan = self.plan(task, replies={"work": [[tool("write", path="app.py", content="value = 2\n")]]})
+        blocked = self.cli("--plan", plan, code=2)
+        self.assertTrue((self.tree() / "__pycache__").is_dir())
+        self.assertEqual([f["path"] for f in blocked["pending"][0]["files"]], ["app.py"])
+        self.assertEqual(self.approve(blocked)["status"], "SUCCEEDED")
+
+    def test_tracked_bytecode_is_still_covered(self):
+        (self.project / "__pycache__").mkdir()
+        (self.project / "__pycache__/x.pyc").write_text("1")
+        self.git("add", "-f", "-A")
+        self.git("commit", "-qm", "cache")
+        evidence = self.verify()
+        (self.project / "__pycache__/x.pyc").write_text("2")
+        self.assertFalse(Verifier(self.project).current(evidence))
+
     def test_gate_changes_are_reported_by_path(self):
         evidence = self.verify("import os;open('new file','w');os.unlink('other.py');open('app.py','a').write('#')")
         self.assertEqual(evidence["status"], "UNVERIFIED")

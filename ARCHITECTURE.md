@@ -24,7 +24,7 @@ operator -> scripts/factory.py -> Engine + graph + Lifecycle
 | --- | --- | --- |
 | Plan and schedule | [Graph](harness/graph.py), checklist intake, opt-in disjoint work | Inject a scheduler and create trusted task specifications |
 | Identity and continuity | [Lifecycle](harness/lifecycle.py), stable task, temporary worker, optional session | Roles passed to the engine, separate runtime session handles |
-| Model and runtime | [Models](harness/models.py), [command](adapters/command.py) and [fake](adapters/fake.py) runtimes | Inject a router or model health probe and a map of runtime instances |
+| Model and runtime | [Models](harness/models.py), [command](adapters/command.py), [native CLI](adapters/native.py) and [fake](adapters/fake.py) runtimes | Inject a router or model health probe and a map of runtime instances |
 | Context and knowledge | [Context](harness/context.py), [SQLite memory](harness/memory.py) | Inject context and memory strategies |
 | Persistence | [Atomic JSON state and JSONL trace](harness/storage.py), [versioned artifacts](harness/artifacts.py) | Replace storage and artifact registry behind their contracts |
 | Isolation and delivery | [Git worktree](harness/workspace.py), final diff and commit | Omit the workspace to run in place |

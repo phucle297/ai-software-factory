@@ -15,6 +15,9 @@ SETUP_TIMEOUT = 3600
 _CONFIG = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "core.sparseCheckout=false",
            "core.safecrlf=false", "core.trustctime=true", "core.untrackedCache=false")
 
+# Python can write bytecode caches despite PYTHONDONTWRITEBYTECODE. Untracked ones never count.
+UNTRACKED = ("--others", "--exclude=__pycache__/", "--exclude-standard")
+
 
 def repository(project):
     """Nearest folder holding .git. Finding it by path keeps git errors from looking like no repository."""
@@ -190,7 +193,7 @@ class Workspace:
         return self.source.text("rev-parse", commit + "^{tree}")
 
     def _nested(self):
-        return [p for p in self.git.names("ls-files", "-z", "--others", "--exclude-standard")
+        return [p for p in self.git.names("ls-files", "-z", *UNTRACKED)
                 if p.endswith("/")]
 
     def checkpoint(self):
@@ -198,12 +201,14 @@ class Workspace:
         nested = self._nested()
         if nested:
             raise ValueError("nested git repositories are not supported: " + summarize(nested))
-        self.git("add", "--all", ".")
+        self.git("add", "--update", ".")
+        self.git("add", "--all", ".", ":(exclude,glob)**/__pycache__/**")
         self.info["tree"] = self.git.text("write-tree")
         return self.info["tree"]
 
     def ignores(self, path):
-        return bool(self.git("check-ignore", "-z", "--stdin", ok=(0, 1), data=b"./" + os.fsencode(path) + b"\0"))
+        return "__pycache__" in Path(path).parts or bool(self.git(
+            "check-ignore", "-z", "--stdin", ok=(0, 1), data=b"./" + os.fsencode(path) + b"\0"))
 
     def changes(self, before, after):
         """List (status, path) pairs. Status is A, M, D or T."""
@@ -222,6 +227,25 @@ class Workspace:
             if self.checkpoint() != tree:
                 raise ValueError("could not restore the worktree")
         return current
+
+    def reclaim(self):
+        """Undo changes an agent made to this worktree's own git metadata. Return True if there were any."""
+        link, gitdir = self.root / ".git", Path(self.info["gitdir"])
+        pointer = b"gitdir: " + os.fsencode(gitdir)
+        damaged = False
+        if link.is_symlink() or not link.is_file() or link.read_bytes().strip() != pointer:
+            if link.is_dir() and not link.is_symlink():
+                shutil.rmtree(link)
+            else:
+                link.unlink(missing_ok=True)
+            link.write_bytes(pointer + b"\n")
+            damaged = True
+        if ((gitdir / "HEAD").read_text().strip() != "ref: " + self.ref
+                or self._head() != self.info["base"]):
+            self.source("update-ref", self.ref, self.info["base"])
+            self.git("symbolic-ref", "HEAD", self.ref)
+            damaged = True
+        return damaged
 
     # Delivery
 

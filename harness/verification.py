@@ -11,7 +11,7 @@ import time
 from .ports import ToolError
 from .process import command, duration, run
 from .security import is_protected, printable, redact, tail
-from .workspace import Git, summarize
+from .workspace import UNTRACKED, Git, summarize
 
 TAIL = 8 << 10
 _RAW = 64 << 10
@@ -105,7 +105,7 @@ def _tracked(project, git):
         return folders[folder]
 
     modules = {}
-    listed = git.names("ls-files", "-z", "--others", "--exclude-standard")
+    listed = git.names("ls-files", "-z", *UNTRACKED)
     for entry in git.names("ls-files", "-z", "--stage"):
         meta, path = entry.split("\t", 1)
         listed.append(path)
